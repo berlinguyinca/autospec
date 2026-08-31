@@ -6,7 +6,7 @@ Approved direction; implementation awaits review of this written specification.
 
 ## Problem
 
-Pi 0.84.x checks threshold compaction after an agent run settles. A long autonomous
+Pi 0.84.3 checks threshold compaction after an agent run settles. A long autonomous
 assistant → tool → assistant sequence can remain inside one run, so its provider
 context grows without a threshold check between model requests. On local Apple
 Silicon inference, the theoretical model window may also exceed the context that
@@ -22,6 +22,13 @@ was repeatable:
 
 The installed workaround caps both Pi and oMLX at 32K. It is reliable but loses
 usable headroom and does not repair Pi or protect other execution environments.
+
+Upstream Pi 0.84.4 already introduces `_compactBeforeNextAssistantResponse()` in
+`packages/coding-agent/src/core/agent-session.ts`, placing a threshold check in the
+tool-continuation path. Implementation must validate and preserve that upstream fix
+rather than duplicate it. The remaining upstream gaps are measured safe-prefill
+policy, oMLX capacity-error classification, structured capacity events, and the
+corresponding regression coverage.
 
 ## Goals
 
@@ -113,7 +120,8 @@ Invalid or non-positive results fail configuration before inference begins.
 
 ### Pre-continuation gate
 
-Add one request choke point immediately before every provider call. It receives the
+Use the upstream 0.84.4 pre-continuation choke point and extend its regression
+coverage. It receives the
 exact context that would be sent, estimates tokens using the last provider usage plus
 trailing messages, and evaluates the effective trigger. This choke point applies to:
 
@@ -284,8 +292,9 @@ attempt, and session identifiers.
 
 ## Rollout
 
-1. Fork `earendil-works/pi`, implement tests and the Pi runtime fix, and open an
-   upstream pull request.
+1. Fork `earendil-works/pi`, verify the 0.84.4 pre-continuation fix against the
+   reproduced tool loop, implement the remaining capacity policy/classification/events,
+   and open a focused upstream pull request.
 2. Pin the locally tested fork/revision for integration until upstream merges and a
    release containing the fix is installed.
 3. Add the AutoSpec profile/envelope decision contract.
