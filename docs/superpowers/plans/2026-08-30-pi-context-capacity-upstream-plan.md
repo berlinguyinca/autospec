@@ -6,7 +6,7 @@
 
 **Architecture:** Fork `earendil-works/pi` at `main`. Preserve upstream `_compactBeforeNextAssistantResponse()`, extend model configuration with optional safe-prefill and trigger limits, normalize capacity failures in `pi-ai`, and expose content-free lifecycle events.
 
-**Tech Stack:** TypeScript, pnpm, Vitest, Pi workspace packages.
+**Tech Stack:** TypeScript, npm workspaces, Vitest, Pi workspace packages.
 
 **Spec:** `/Users/wohlgemuth/IdeaProjects/autospec/docs/superpowers/specs/2026-08-30-pi-safe-context-execution-envelope-design.md`
 
@@ -53,7 +53,7 @@ it("compacts between tool rounds before the next provider request", async () => 
 
 - [ ] **Step 3: Run the focused test**
 
-Run: `pnpm --filter @earendil-works/pi-coding-agent test -- agent-session-compaction.test.ts`
+Run from `packages/coding-agent`: `node "$(git rev-parse --show-toplevel)/node_modules/vitest/dist/cli.js" --run test/agent-session-compaction.test.ts`
 
 Expected: PASS on 0.84.4. If it fails, implement the smallest correction in `_compactBeforeNextAssistantResponse()`.
 
@@ -91,7 +91,7 @@ Also reject non-positive values and `trigger > safePrefill - maxTokens`; prove l
 
 - [ ] **Step 2: Run tests and verify RED**
 
-Run: `pnpm --filter @earendil-works/pi-coding-agent test -- compaction.test.ts model-runtime-modify-models-compat.test.ts`
+Run both named files from `packages/coding-agent` with the root Vitest CLI.
 
 - [ ] **Step 3: Implement the minimal helper and model fields**
 
@@ -135,7 +135,7 @@ Assert one compaction, one retry, one tool execution, and terminal failure on th
 
 - [ ] **Step 2: Run focused tests and verify RED**
 
-Run: `pnpm --filter @earendil-works/pi-ai test -- context-overflow.test.ts` and the coding-agent compaction test.
+Run each named file from its package directory with the root Vitest CLI.
 
 - [ ] **Step 3: Implement bounded message fallback and effective-trigger enforcement**
 
@@ -161,7 +161,7 @@ git commit -m "Recover local prefill capacity as context pressure"
 
 - [ ] **Step 1: Write failing event-shape tests**
 - [ ] **Step 2: Implement content-free events**
-- [ ] **Step 3: Run `pnpm --filter @earendil-works/pi-ai test`, coding-agent tests, and `pnpm check`**
+- [ ] **Step 3: Run affected package tests with the root Vitest CLI, then `npm run check`**
 - [ ] **Step 4: Commit, push, and open the PR**
 
 ```bash
@@ -173,4 +173,3 @@ gh pr create --repo earendil-works/pi --base main \
 ```
 
 The PR body records the 0.84.3 reproduction, 0.84.4 baseline, test evidence, backward compatibility, and why the oMLX guard stays enabled.
-
