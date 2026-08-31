@@ -76,4 +76,5 @@ batch-donel.json
 
 # agent worktrees (transient) and python build artifacts
 .claude/worktrees/
+.worktrees/
 *.egg-info/
