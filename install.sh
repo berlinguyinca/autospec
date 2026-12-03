@@ -207,11 +207,58 @@ verify_managed_project_command_surface() {
 
 write_agent_env_wrapper() {
     target="$1"
-    {
-        printf '%s\n' '#!/usr/bin/env bash'
-        printf '%s\n' 'set -eu'
-        printf '%s\n' 'exec "${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}" runtime env "$@"'
-    } > "$target"
+    # Quoted heredoc: the wrapper text is written verbatim. It stays bash 3.2 compatible
+    # and stays shell on purpose -- it must run when the Rust binary cannot.
+    cat > "$target" <<'WRAPPER'
+#!/usr/bin/env bash
+set -u
+name="${0##*/}"
+bin="${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}"
+problem=""
+if [ ! -e "$bin" ]; then
+    problem="binary is missing"
+elif [ -d "$bin" ] || [ ! -x "$bin" ]; then
+    problem="binary is not executable (check its path and permissions)"
+elif ! "$bin" project --help >/dev/null 2>&1 </dev/null; then
+    problem="binary is corrupt (not an executable file)"
+fi
+if [ -z "$problem" ]; then
+    exec "$bin" runtime env "$@"
+fi
+{
+    printf '%s: cannot start the autospec runtime.\n' "$name"
+    printf '  binary:  %s\n' "$bin"
+    printf '  problem: %s\n' "$problem"
+    printf '  fix:     roll back ~/.autospec/runtime-generations/current to a good generation,\n'
+    printf '           or rerun the autospec installer (install.sh) to rebuild the runtime.\n'
+} >&2
+cmd_start=0
+if [ "${1:-}" = session ]; then
+    i=0
+    for arg in "$@"; do
+        i=$((i + 1))
+        if [ "$arg" = "--" ]; then cmd_start=$((i + 1)); break; fi
+    done
+fi
+if [ "$cmd_start" -eq 0 ] || [ "$cmd_start" -gt "$#" ]; then
+    exit 1
+fi
+shift $((cmd_start - 1))
+if [ -t 0 ] && [ -t 2 ]; then
+    printf 'Run %s without autospec? [y/N] ' "$1" >&2
+    answer=""
+    read -r answer || answer=""
+    case "$answer" in
+        y|Y|yes|YES|Yes) exec "$@" ;;
+        *) exit 1 ;;
+    esac
+fi
+if [ "${AUTOSPEC_ENV_FALLBACK:-}" = 1 ]; then
+    printf '%s: AUTOSPEC_ENV_FALLBACK=1 set; running %s without autospec.\n' "$name" "$1" >&2
+    exec "$@"
+fi
+exit 1
+WRAPPER
     chmod +x "$target"
 }
 

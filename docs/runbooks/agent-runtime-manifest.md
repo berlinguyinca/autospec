@@ -4,6 +4,18 @@
 environments. The installed `agent-env` and `autospec-env` aliases delegate to this Rust
 command family.
 
+## When the autospec binary is broken
+
+The `agent-env`/`autospec-env` wrappers pre-flight `$AUTOSPEC_BIN` (default
+`~/.autospec/bin/autospec`) with `autospec project --help`. If the binary is missing, not
+executable or corrupt they print the path, the likely cause and the fix (roll back
+`~/.autospec/runtime-generations/current` or rerun the installer). For
+`session -- <cmd>` on a TTY they then ask `Run <cmd> without autospec? [y/N]`; without a TTY
+they exit 1 unless `AUTOSPEC_ENV_FALLBACK=1 ` is set, which runs `<cmd>` directly with a warning
+(`--long-flag` detection: `--sparse=never` in the installer copy and `--help` in the pre-flight).
+The installer refuses to publish a binary whose copy differs from the build output or that
+cannot run (`copy-mismatch`, `binary-not-runnable`, `generation-binary-corrupt`).
+
 ## Commands
 
 ```text

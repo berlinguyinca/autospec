@@ -13,6 +13,19 @@ runtime_install_error() {
     return 2
 }
 
+# Copy the built binary and prove the staged copy is byte-identical.
+# GNU cp --sparse=never avoids hole detection (OpenZFS SEEK_HOLE race,
+# openzfs#15526 produced an all-zero copy of the right size on 2026-12-03);
+# BSD cp has no such flag and no sparse handling, so plain cp is used there.
+runtime_copy_verified() {
+    local src=$1 dst=$2 want got
+    want=$(autospec_runtime_file_sha256 "$src") || return 2
+    if cp --sparse=never "$src" "$dst" 2>/dev/null; then :; else cp "$src" "$dst" || return 2; fi
+    sync "$dst" 2>/dev/null || sync 2>/dev/null || true
+    got=$(autospec_runtime_file_sha256 "$dst") || return 2
+    [ "$want" = "$got" ] || { runtime_install_error copy-mismatch; return 2; }
+}
+
 runtime_sync_path() {
     python3 - "$1" <<'PY'
 import os, sys
@@ -119,6 +132,9 @@ try:
         binary_digest = hashlib.file_digest(handle, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(handle.read()).hexdigest()
     if binary_digest != values["binary_sha256"]:
         raise ValueError("binary mismatch")
+    with open(binary, "rb") as handle:
+        if handle.read(4).strip(b"\0") == b"":
+            raise ValueError("binary has no executable header")
     print(binary)
 except (OSError, ValueError):
     sys.exit(10)
@@ -430,10 +446,16 @@ runtime_install_main() {
     if [ -z "$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null)" ]; then CLEAN_BEFORE=1; else CLEAN_BEFORE=0; fi
     generation="$GENERATIONS_ROOT/$SOURCE_DIGEST"
     if autospec_runtime_verify_generation "$repo" "$SOURCE_DIGEST" "$generation"; then
+        autospec_runtime_smoke_binary "$generation/autospec" \
+            || { runtime_install_error "binary-not-runnable: $generation/autospec fails to execute; remove $generation and rerun the installer"; return 2; }
         runtime_publish_bin_link || return 2
         runtime_publish_pointer "$GENERATIONS_ROOT/current" "$SOURCE_DIGEST" || return 2
         printf '%s/autospec\n' "$generation"
         return 0
+    fi
+    if [ -f "$generation/autospec" ] && autospec_runtime_binary_header_zero "$generation/autospec"; then
+        runtime_install_error "generation-binary-corrupt: $generation/autospec is not an executable file; remove $generation and rerun the installer"
+        return 2
     fi
     [ ! -e "$generation" ] && [ ! -L "$generation" ] || { runtime_install_error invalid-existing-generation; return 2; }
     STAGE_DIR="$GENERATIONS_ROOT/.stage.$SOURCE_DIGEST"
@@ -461,8 +483,10 @@ runtime_install_main() {
     [ "$post_repo" = "$REPO_CANONICAL" ] && [ "$post_head" = "$SOURCE_HEAD" ] \
         && [ "$post_source" = "$SOURCE_SHA" ] && [ "$post_digest" = "$SOURCE_DIGEST" ] \
         || { runtime_install_error source-moved; return 2; }
-    cp "$built_binary" "$STAGE_DIR/autospec" || return 2
+    runtime_copy_verified "$built_binary" "$STAGE_DIR/autospec" || return 2
     chmod 500 "$STAGE_DIR/autospec" || return 2
+    autospec_runtime_smoke_binary "$STAGE_DIR/autospec" \
+        || { runtime_install_error "binary-not-runnable: staged binary does not execute"; return 2; }
     receipt="$STAGE_DIR/receipt"
     autospec_runtime_write_receipt "$repo" "$STAGE_DIR/autospec" "$receipt" "$SOURCE_SHA" "$SOURCE_DIGEST" "$SOURCE_HEAD" "$CLEAN_BEFORE" "$CLEAN_AFTER" "$snapshot" || return 2
     autospec_runtime_verify_generation "$repo" "$SOURCE_DIGEST" "$STAGE_DIR" 700 || { runtime_install_error verification-failed; return 2; }

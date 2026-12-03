@@ -35,6 +35,9 @@ printf 'build %s\n' "$PWD" >>"$AUTOSPEC_TEST_BUILD_LOG"
 mkdir -p "$CARGO_TARGET_DIR/release"
 cat >"$CARGO_TARGET_DIR/release/autospec" <<'EOF'
 #!/usr/bin/env bash
+# `project --help` is the installer's post-copy smoke probe; it must exit 0
+# without being recorded as a launch.
+if [ "${1:-}" = project ]; then exit 0; fi
 printf '%s\n' "$@" >"${AUTOSPEC_TEST_LAUNCH_ARGS:?}"
 EOF
 sed 's/^/# source: /' "$PWD/crates/demo/src/lib.rs" >>"$CARGO_TARGET_DIR/release/autospec"
@@ -42,6 +45,11 @@ chmod +x "$CARGO_TARGET_DIR/release/autospec"
 if [ -n "${AUTOSPEC_TEST_BUILD_ENTERED:-}" ]; then
   : >"$AUTOSPEC_TEST_BUILD_ENTERED"
   while [ ! -e "$AUTOSPEC_TEST_BUILD_RELEASE" ]; do sleep 0.02; done
+fi
+if [ "${AUTOSPEC_TEST_ZERO_BUILD:-0}" = 1 ]; then
+  size=$(wc -c <"$CARGO_TARGET_DIR/release/autospec" | tr -d ' ')
+  head -c "$size" /dev/zero >"$CARGO_TARGET_DIR/release/autospec"
+  chmod +x "$CARGO_TARGET_DIR/release/autospec"
 fi
 if [ "${AUTOSPEC_TEST_MUTATE_SOURCE:-0}" = 1 ]; then
   printf '// moved\n' >>"$PWD/crates/demo/src/lib.rs"
@@ -570,4 +578,62 @@ SH
     bash "$REPO_ROOT/install.sh" --skill autospec-autonomous --harness codex --dry-run
   [ "$status" -eq 0 ]
   [[ "$output" == *"autospec-runtime-install.sh --repo-dir"* ]]
+}
+
+# A `cp` that exits 0 but leaves a same-size all-zero file: the 2026-12-03
+# OpenZFS SEEK_HOLE incident, reproduced as a real process on PATH.
+install_zeroing_cp() {
+  mkdir -p "$TEST_ROOT/bad-cp"
+  cat >"$TEST_ROOT/bad-cp/cp" <<'SH'
+#!/usr/bin/env bash
+dest=${!#}
+src=${@: -2:1}
+case "$dest" in
+  */autospec) head -c "$(wc -c <"$src" | tr -d ' ')" /dev/zero >"$dest" ;;
+  *) exec "$(command -p which cp)" "$@" ;;
+esac
+SH
+  chmod +x "$TEST_ROOT/bad-cp/cp"
+}
+
+@test "a copy that yields a same-size all-zero binary is rejected and nothing is published" {
+  install_zeroing_cp
+  run env HOME="$TEST_HOME" PATH="$TEST_ROOT/bad-cp:$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"error:runtime-install:copy-mismatch"* ]]
+  [ ! -e "$TEST_HOME/.autospec/runtime-generations/current" ]
+  [ -z "$(find "$TEST_HOME/.autospec/runtime-generations" -maxdepth 1 -name '[0-9a-f]*' 2>/dev/null)" ]
+}
+
+@test "a built binary that cannot execute is rejected before the receipt is written" {
+  run env HOME="$TEST_HOME" PATH="$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" AUTOSPEC_TEST_ZERO_BUILD=1 \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"error:runtime-install:binary-not-runnable"* ]]
+  [ ! -e "$TEST_HOME/.autospec/runtime-generations/current" ]
+  [ -z "$(find "$TEST_HOME/.autospec/runtime-generations" -name receipt 2>/dev/null)" ]
+}
+
+@test "an existing receipt-matching zero-filled generation is never republished" {
+  install_runtime
+  [ "$status" -eq 0 ]
+  generation_binary="$output"
+  generation="$(dirname "$generation_binary")"
+  digest="$(basename "$generation")"
+  # Reproduce the incident: zero the binary, then re-seal the receipt over it.
+  chmod 700 "$generation"; chmod 600 "$generation/receipt"; chmod 700 "$generation_binary"
+  size=$(wc -c <"$generation_binary" | tr -d ' ')
+  head -c "$size" /dev/zero >"$generation_binary"
+  new_sha=$(shasum -a 256 "$generation_binary" | awk '{print $1}')
+  sed -i.bak "s/^binary_sha256=.*/binary_sha256=$new_sha/" "$generation/receipt"
+  rm -f "$generation/receipt.bak"
+  chmod 500 "$generation_binary"; chmod 400 "$generation/receipt"; chmod 500 "$generation"
+  pointer_before="$(readlink "$TEST_HOME/.autospec/runtime-generations/current")"
+
+  install_runtime
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"error:runtime-install:generation-binary-corrupt"* ]]
+  [ "$(readlink "$TEST_HOME/.autospec/runtime-generations/current")" = "$pointer_before" ]
+  [ "$pointer_before" = "$digest" ]
 }

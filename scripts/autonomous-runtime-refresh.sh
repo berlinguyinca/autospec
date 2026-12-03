@@ -36,6 +36,19 @@ autospec_runtime_file_sha256() {
     autospec_runtime_sha256_file "$1"
 }
 
+# True when the file is empty or starts with four NUL bytes. No executable
+# (ELF, Mach-O, or a #! script) begins that way; an all-zero copy does.
+autospec_runtime_binary_header_zero() {
+    local head
+    head=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') || return 0
+    [ -z "$head" ] || [ "$head" = 00000000 ]
+}
+
+# Cheap exit-0 command that proves the binary can exec on this machine.
+autospec_runtime_smoke_binary() {
+    [ -x "$1" ] && "$1" project --help >/dev/null 2>&1 </dev/null
+}
+
 autospec_runtime_repo_dir() {
     local repo
     [ -d "${1-}" ] || { autospec_runtime_error repo-dir-invalid; return 2; }
@@ -319,7 +332,9 @@ autospec_runtime_verify_generation() {
     actual=$(autospec_runtime_file_sha256 "$binary") || return 1
     mode=$(autospec_runtime_stat_mode "$binary") || return 1
     owner=$(autospec_runtime_stat_owner "$binary") || return 1
-    [ "$mode" = 500 ] && [ "$owner" = "$(id -u)" ] && [ "$receipt_binary" = "$actual" ]
+    [ "$mode" = 500 ] && [ "$owner" = "$(id -u)" ] && [ "$receipt_binary" = "$actual" ] || return 1
+    # A receipt hashes whatever was copied, so a corrupt copy matches it.
+    ! autospec_runtime_binary_header_zero "$binary"
 }
 
 autospec_runtime_verify_recorded_generation() {
@@ -334,7 +349,8 @@ autospec_runtime_verify_recorded_generation() {
     [ "$receipt_repo" = "$repo" ] && [ "$receipt_head" = "$head" ] && [ "$receipt_source" = "$source" ] \
         && [ "$receipt_identity" = "$digest" ] && [ "$expected_identity" = "$digest" ] || return 1
     actual=$(autospec_runtime_file_sha256 "$binary") || return 1
-    [ "$receipt_binary" = "$actual" ]
+    [ "$receipt_binary" = "$actual" ] || return 1
+    ! autospec_runtime_binary_header_zero "$binary"
 }
 
 autospec_runtime_check() {

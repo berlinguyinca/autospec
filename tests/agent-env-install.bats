@@ -17,7 +17,8 @@ REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 @test "install.sh exposes Rust-backed agent-env and autospec-env command wrappers" {
   grep -q 'install_agent_env_commands' "$REPO_ROOT/install.sh"
   grep -q 'for command in agent-env autospec-env' "$REPO_ROOT/install.sh"
-  grep -qF 'exec "${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}" runtime env "$@"' "$REPO_ROOT/install.sh"
+  grep -qF 'bin="${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}"' "$REPO_ROOT/install.sh"
+  grep -qF 'exec "$bin" runtime env "$@"' "$REPO_ROOT/install.sh"
   if grep -q 'agent-env.sh' "$REPO_ROOT/install.sh"; then false; fi
   grep -q '^install_agent_env_commands$' "$REPO_ROOT/install.sh"
 }
