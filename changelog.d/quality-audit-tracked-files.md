@@ -16,8 +16,10 @@ duplicated `mkdir` line in that file was removed in the same change.
 
 Review follow-ups: the tracked-file path is used only when `$REPO` is itself the git
 work-tree root and `git ls-files` returns at least one file; a repo nested untracked
-inside another git repo, or a fresh `git init` with no commits, falls back to the walk.
+inside another git repo, a fresh `git init` with no commits, or a tracked subdirectory of a
+larger repo (a monorepo package) falls back to the walk, as on main.
 Untracked new files are not audited inside a git work tree (stage them to include them).
 The route, template and mock probes now share the standard excludes. The duplicated
-`SCAN_EXCLUDE_RE` assignment was removed; shell ratchet: script 1617 -> 1618,
-`repo-quality-audit-prune.bats` 71 -> 89 (two regression tests).
+`SCAN_EXCLUDE_RE` assignment was removed. Path prefixing avoids `${@/#/...}` so macOS
+`/bin/bash` 3.2 works. Shell ratchet: script stays at 1617; `repo-quality-audit-prune.bats`
+53 -> 98 in total (regression tests: tracked-only, nested repo, fresh init, bash 3.2).
