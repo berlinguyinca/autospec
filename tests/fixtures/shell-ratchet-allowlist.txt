@@ -627,7 +627,7 @@ skills/autospec-shared/scripts/mine-pr-history.sh 159
 skills/autospec-shared/scripts/notify.sh 52
 skills/autospec-shared/scripts/project-sync-issue.sh 19
 skills/autospec-shared/scripts/record-telemetry.sh 76
-skills/autospec-shared/scripts/repo-quality-audit.sh 1617
+skills/autospec-shared/scripts/repo-quality-audit.sh 1618
 skills/autospec-shared/scripts/reverse-engineer.sh 120
 skills/autospec-shared/scripts/run-batch-start.sh 59
 skills/autospec-shared/scripts/security-remediation-loop.sh 66
@@ -681,7 +681,7 @@ skills/autospec-shared/tests/unit/listener-match.bats 263
 skills/autospec-shared/tests/unit/mempalace-mine.bats 133
 skills/autospec-shared/tests/unit/pii-ui-fixture.bats 13
 skills/autospec-shared/tests/unit/repo-quality-audit-maintainability.bats 236
-skills/autospec-shared/tests/unit/repo-quality-audit-prune.bats 71
+skills/autospec-shared/tests/unit/repo-quality-audit-prune.bats 89
 skills/autospec-shared/tests/unit/repo-quality-audit-route-coverage.bats 219
 skills/autospec-shared/tests/unit/repo-quality-audit.bats 682
 skills/autospec-shared/tests/unit/run-batch-start.bats 51
