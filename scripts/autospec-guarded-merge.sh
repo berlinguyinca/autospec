@@ -39,7 +39,10 @@
 # `cargo build --workspace --all-targets` against the PR's EXACT head commit, exit status as the
 # verdict (never a scan of output text, the #4105 failure mode). Default-on; warn-skip when no
 # local build of the head is possible (no Cargo.toml, not a worktree, no cargo, head not present
-# locally; no network fetch). A failed build fails closed. --build-dir DIR makes those
+# locally; no network fetch) -- but ONLY for a repo whose PR head has no Cargo.toml: for a Rust
+# workspace the skip is an exit-2 refusal. After the build, a tree carrying
+# crates/autospec-core/tests/shell_ratchet_allowlist.rs also runs that test. A failed build or
+# ratchet test fails closed. --build-dir DIR makes those
 # prerequisites mandatory; --no-require-local-build is the explicit opt-out. See
 # docs/runbooks/compensating-controls-main-protection.md.
 #
@@ -204,6 +207,34 @@ fi
 #    and read the exit status before spending CI-gate time on it. Fail-closed
 #    on a failed build; warn-skip only when no local build of the head is
 #    possible (the CI-conclusion gate below then remains the authority).
+# A warn-skip applies only to a head with no Cargo.toml (an explicit HTTP 404 on the probe). If the
+# head carries one, or the probe fails for any other reason (rate limit, auth, network, 5xx), the
+# local build and the shell-ratchet test are mandatory: refuse (2) rather than skip, so running
+# from a cwd that is not the target checkout can no longer let a red main through.
+_lb_skip() {
+    _lb_probe_rc=0
+    _lb_probe_err="$(gh api "repos/$REPO/contents/Cargo.toml?ref=$_pin" --silent 2>&1 >/dev/null)" || _lb_probe_rc=$?
+    if [ "$_lb_probe_rc" != "0" ] && ! printf '%s' "$_lb_probe_err" | grep -qiE 'HTTP 404|Not Found'; then
+        printf 'autospec-guarded-merge: %s; could not tell whether %s is a Rust workspace (%s); refusing (pass --build-dir, or --no-require-local-build to opt out)\n' "$1" "$REPO" "$_lb_probe_err" >&2
+        return 2
+    fi
+    if [ "$_lb_probe_rc" = "0" ]; then
+        printf 'autospec-guarded-merge: %s; %s is a Rust workspace so the local build cannot run (pass --build-dir to its checkout, or --no-require-local-build to opt out)\n' "$1" "$REPO" >&2
+        return 2
+    fi
+    _warn "local-build-skipped: $1"
+    return 0
+}
+
+# Build, then the shell-ratchet allowlist test when this tree carries it (a unit test the build
+# alone never runs). Runs in the caller's cwd; the exit status is the verdict.
+_lb_verify() {
+    cargo build --workspace --all-targets || return $?
+    if [ -f crates/autospec-core/tests/shell_ratchet_allowlist.rs ]; then
+        cargo test -p autospec-core --test shell_ratchet_allowlist || return $?
+    fi
+}
+
 _local_build_gate() {
     # Returns: 0 = build ok (or warn-skip), 1 = head build failed, 2 = hard
     # error. Called in an `if` context, so set -e is inert inside and every
@@ -213,24 +244,24 @@ _local_build_gate() {
             printf 'autospec-guarded-merge: --build-dir %s has no Cargo.toml (operator error)\n' "$BUILD_DIR" >&2
             return 2
         fi
-        _warn "local-build-skipped: no Cargo.toml in '$BUILD_DIR' (not a Rust workspace)"
-        return 0
+        _lb_skip "no Cargo.toml in '$BUILD_DIR'"
+        return $?
     fi
     if ! git -C "$BUILD_DIR" rev-parse --git-dir >/dev/null 2>&1; then
         if [ "$_BUILD_DIR_EXPLICIT" = "1" ]; then
             printf 'autospec-guarded-merge: --build-dir %s is not a git worktree (operator error)\n' "$BUILD_DIR" >&2
             return 2
         fi
-        _warn "local-build-skipped: '$BUILD_DIR' is not a git worktree; building an unverified state would not be evidence"
-        return 0
+        _lb_skip "'$BUILD_DIR' is not a git worktree"
+        return $?
     fi
     if ! command -v cargo >/dev/null 2>&1; then
         if [ "$_BUILD_DIR_EXPLICIT" = "1" ]; then
             printf 'autospec-guarded-merge: cargo not on PATH (operator error)\n' >&2
             return 2
         fi
-        _warn "local-build-skipped: cargo not on PATH"
-        return 0
+        _lb_skip "cargo not on PATH"
+        return $?
     fi
     if ! _lb_oid="$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid 2>/dev/null)"; then
         return 2
@@ -243,8 +274,8 @@ _local_build_gate() {
             printf 'autospec-guarded-merge: PR head %s is not present in --build-dir %s (operator error)\n' "${_lb_oid:0:12}" "$BUILD_DIR" >&2
             return 2
         fi
-        _warn "local-build-skipped: head commit ${_lb_oid:0:12} is not present in '$BUILD_DIR' (no network fetch attempted); the CI-conclusion gate remains the authority"
-        return 0
+        _lb_skip "head commit ${_lb_oid:0:12} is not present in '$BUILD_DIR' (no network fetch attempted)"
+        return $?
     fi
     # Build the exact commit being merged. When the checkout already sits at
     # the head, build in place (reuses its incremental target/); otherwise
@@ -253,7 +284,7 @@ _local_build_gate() {
     # still pays.
     _lb_rc=0
     if [ "$(git -C "$BUILD_DIR" rev-parse HEAD 2>/dev/null || true)" = "$_lb_oid" ]; then
-        ( cd "$BUILD_DIR" && cargo build --workspace --all-targets ) || _lb_rc=$?
+        ( cd "$BUILD_DIR" && _lb_verify ) || _lb_rc=$?
     else
         _lb_wt="$_TMPDIR/localbuild"
         if ! git -C "$BUILD_DIR" worktree add --detach "$_lb_wt" "$_lb_oid" >/dev/null 2>&1; then
@@ -271,9 +302,9 @@ _local_build_gate() {
             fi
         fi
         if [ -n "$_lb_target" ]; then
-            ( cd "$_lb_wt" && CARGO_TARGET_DIR="$_lb_target" cargo build --workspace --all-targets ) || _lb_rc=$?
+            ( cd "$_lb_wt" && CARGO_TARGET_DIR="$_lb_target" _lb_verify ) || _lb_rc=$?
         else
-            ( cd "$_lb_wt" && cargo build --workspace --all-targets ) || _lb_rc=$?
+            ( cd "$_lb_wt" && _lb_verify ) || _lb_rc=$?
         fi
         git -C "$BUILD_DIR" worktree remove --force "$_lb_wt" >/dev/null 2>&1 || true
         git -C "$BUILD_DIR" worktree prune >/dev/null 2>&1 || true
@@ -295,7 +326,7 @@ if [ "$REQUIRE_LOCAL_BUILD" = "1" ]; then
         _lb_gate_rc=$?
     fi
     if [ "$_lb_gate_rc" = "1" ]; then
-        gh pr comment "$PR" --repo "$REPO" --body "$(printf 'Refused by the merge-time local-build gate: `cargo build --workspace --all-targets` against the PR head commit exited non-zero. Not merged.\n\nFix the build, or re-run the merge with `--no-require-local-build` if the failure is known-unrelated and accepted.')" >/dev/null 2>&1 || true
+        gh pr comment "$PR" --repo "$REPO" --body "$(printf 'Refused by the merge-time local-build gate: `cargo build --workspace --all-targets` or the `shell_ratchet_allowlist` test against the PR head commit exited non-zero. Not merged.\n\nFix the build, or re-run the merge with `--no-require-local-build` if the failure is known-unrelated and accepted.')" >/dev/null 2>&1 || true
         printf 'blocked local_build_failed\n'
         _cleanup
         exit 1
