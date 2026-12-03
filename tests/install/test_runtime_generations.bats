@@ -32,9 +32,13 @@ setup() {
 #!/usr/bin/env bash
 set -eu
 printf 'build %s\n' "$PWD" >>"$AUTOSPEC_TEST_BUILD_LOG"
+if [ "${AUTOSPEC_TEST_BUILD_FAIL:-0}" = 1 ]; then exit 1; fi
 mkdir -p "$CARGO_TARGET_DIR/release"
 cat >"$CARGO_TARGET_DIR/release/autospec" <<'EOF'
 #!/usr/bin/env bash
+# `project --help` is the installer's post-copy smoke probe; it must exit 0
+# without being recorded as a launch.
+if [ "${1:-}" = project ]; then exit 0; fi
 printf '%s\n' "$@" >"${AUTOSPEC_TEST_LAUNCH_ARGS:?}"
 EOF
 sed 's/^/# source: /' "$PWD/crates/demo/src/lib.rs" >>"$CARGO_TARGET_DIR/release/autospec"
@@ -42,6 +46,11 @@ chmod +x "$CARGO_TARGET_DIR/release/autospec"
 if [ -n "${AUTOSPEC_TEST_BUILD_ENTERED:-}" ]; then
   : >"$AUTOSPEC_TEST_BUILD_ENTERED"
   while [ ! -e "$AUTOSPEC_TEST_BUILD_RELEASE" ]; do sleep 0.02; done
+fi
+if [ "${AUTOSPEC_TEST_ZERO_BUILD:-0}" = 1 ]; then
+  size=$(wc -c <"$CARGO_TARGET_DIR/release/autospec" | tr -d ' ')
+  head -c "$size" /dev/zero >"$CARGO_TARGET_DIR/release/autospec"
+  chmod +x "$CARGO_TARGET_DIR/release/autospec"
 fi
 if [ "${AUTOSPEC_TEST_MUTATE_SOURCE:-0}" = 1 ]; then
   printf '// moved\n' >>"$PWD/crates/demo/src/lib.rs"
@@ -570,4 +579,130 @@ SH
     bash "$REPO_ROOT/install.sh" --skill autospec-autonomous --harness codex --dry-run
   [ "$status" -eq 0 ]
   [[ "$output" == *"autospec-runtime-install.sh --repo-dir"* ]]
+}
+
+# A `cp` that exits 0 but leaves a same-size all-zero file: the 2026-12-03
+# OpenZFS SEEK_HOLE incident, reproduced as a real process on PATH.
+install_zeroing_cp() {
+  mkdir -p "$TEST_ROOT/bad-cp"
+  cat >"$TEST_ROOT/bad-cp/cp" <<'SH'
+#!/usr/bin/env bash
+dest=${!#}
+src=${@: -2:1}
+case "$dest" in
+  */autospec) head -c "$(wc -c <"$src" | tr -d ' ')" /dev/zero >"$dest" ;;
+  *) exec /bin/cp "$@" ;;
+esac
+SH
+  chmod +x "$TEST_ROOT/bad-cp/cp"
+}
+
+@test "a copy that yields a same-size all-zero binary is rejected and nothing is published" {
+  install_zeroing_cp
+  run env HOME="$TEST_HOME" PATH="$TEST_ROOT/bad-cp:$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"error:runtime-install:copy-mismatch"* ]]
+  [ ! -e "$TEST_HOME/.autospec/runtime-generations/current" ]
+  [ -z "$(find "$TEST_HOME/.autospec/runtime-generations" -maxdepth 1 -name '[0-9a-f]*' 2>/dev/null)" ]
+}
+
+@test "a built binary that cannot execute is rejected before the receipt is written" {
+  run env HOME="$TEST_HOME" PATH="$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" AUTOSPEC_TEST_ZERO_BUILD=1 \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"error:runtime-install:binary-not-runnable"* ]]
+  [ ! -e "$TEST_HOME/.autospec/runtime-generations/current" ]
+  [ -z "$(find "$TEST_HOME/.autospec/runtime-generations" -name receipt 2>/dev/null)" ]
+}
+
+# Overwrite a sealed generation's binary with $1 (a file) and re-seal the receipt over
+# it, exactly as the 2026-12-03 incident left it: receipt matches, binary is garbage.
+corrupt_generation() {
+  local generation=$1 payload=$2 new_sha
+  chmod 700 "$generation"; chmod 600 "$generation/receipt"; chmod 700 "$generation/autospec"
+  cp "$payload" "$generation/autospec"
+  new_sha=$(shasum -a 256 "$generation/autospec" | awk '{print $1}')
+  sed -i.bak "s/^binary_sha256=.*/binary_sha256=$new_sha/" "$generation/receipt"
+  rm -f "$generation/receipt.bak"
+  chmod 500 "$generation/autospec"; chmod 400 "$generation/receipt"; chmod 500 "$generation"
+}
+
+zero_payload() { head -c 4096 /dev/zero >"$TEST_ROOT/payload"; }
+shebang_payload() { { printf '#!/u'; head -c 4096 /dev/zero; } >"$TEST_ROOT/payload"; }
+
+assert_self_healed() {
+  local generation=$1 digest
+  digest=$(basename "$generation")
+  [ "$status" -eq 0 ]
+  [ "${lines[$((${#lines[@]} - 1))]}" = "$generation/autospec" ]
+  [[ "$output" == *"moved corrupt generation aside"* ]]
+  "$generation/autospec" project --help
+  [ "$(readlink "$TEST_HOME/.autospec/runtime-generations/current")" = "$digest" ]
+  [ -n "$(find "$TEST_HOME/.autospec/runtime-generations" -maxdepth 1 -name ".corrupt.$digest.*")" ]
+}
+
+@test "a receipt-matching zero-filled generation is moved aside and rebuilt" {
+  install_runtime; [ "$status" -eq 0 ]
+  generation="$(dirname "$output")"
+  zero_payload; corrupt_generation "$generation" "$TEST_ROOT/payload"
+  install_runtime
+  assert_self_healed "$generation"
+  [ "$(wc -l <"$BUILD_LOG" | tr -d ' ')" -eq 2 ]
+}
+
+@test "a shebang-plus-zeros generation passes the header check but is smoke-run and rebuilt" {
+  install_runtime; [ "$status" -eq 0 ]
+  generation="$(dirname "$output")"
+  shebang_payload; corrupt_generation "$generation" "$TEST_ROOT/payload"
+  install_runtime
+  [ "$status" -eq 0 ]
+  assert_self_healed "$generation"
+  run "$generation/autospec" project --help
+  [ "$status" -eq 0 ]
+}
+
+@test "the cold warm-generation path smoke-runs too (dirty-free check-only reports stale)" {
+  install_runtime; [ "$status" -eq 0 ]
+  generation="$(dirname "$output")"
+  shebang_payload; corrupt_generation "$generation" "$TEST_ROOT/payload"
+  run env HOME="$TEST_HOME" PATH="$FAKE_BIN:$PATH" \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --check-only --repo-dir "$FIXTURE_REPO"
+  [ "$status" -eq 10 ]
+}
+
+@test "a good current pointer is never switched to a corrupt generation when the rebuild fails" {
+  install_runtime; [ "$status" -eq 0 ]
+  good="$(basename "$(dirname "$output")")"
+  printf 'pub const BUILD: &str = "two";\n' >"$FIXTURE_REPO/crates/demo/src/lib.rs"
+  git -C "$FIXTURE_REPO" commit -qam two
+  install_runtime; [ "$status" -eq 0 ]
+  bad_generation="$(dirname "$output")"
+  [ "$(basename "$bad_generation")" != "$good" ]
+  ln -sfn "$good" "$TEST_HOME/.autospec/runtime-generations/current"
+  zero_payload; corrupt_generation "$bad_generation" "$TEST_ROOT/payload"
+  run env HOME="$TEST_HOME" PATH="$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" AUTOSPEC_TEST_BUILD_FAIL=1 \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -ne 0 ]
+  [ "$(readlink "$TEST_HOME/.autospec/runtime-generations/current")" = "$good" ]
+}
+
+@test "when cp --sparse=never is unsupported the plain cp fallback still copies and verifies" {
+  mkdir -p "$TEST_ROOT/nosparse-cp"
+  cat >"$TEST_ROOT/nosparse-cp/cp" <<'SH'
+#!/usr/bin/env bash
+for a in "$@"; do
+  if [ "$a" = --sparse=never ]; then printf 'sparse\n' >>"$AUTOSPEC_TEST_CP_LOG"; exit 64; fi
+done
+printf 'plain\n' >>"$AUTOSPEC_TEST_CP_LOG"
+exec /bin/cp "$@"
+SH
+  chmod +x "$TEST_ROOT/nosparse-cp/cp"
+  run env HOME="$TEST_HOME" PATH="$TEST_ROOT/nosparse-cp:$FAKE_BIN:$PATH" AUTOSPEC_TEST_BUILD_LOG="$BUILD_LOG" \
+    AUTOSPEC_TEST_CP_LOG="$TEST_ROOT/cp.log" \
+    bash "$REPO_ROOT/scripts/autospec-runtime-install.sh" --repo-dir "$FIXTURE_REPO"
+  [ "$status" -eq 0 ]
+  [ "$(sed -n '1p' "$TEST_ROOT/cp.log")" = sparse ]
+  [ "$(sed -n '2p' "$TEST_ROOT/cp.log")" = plain ]
+  [ -x "$output" ]
 }

@@ -19,7 +19,7 @@
 bootstrap.sh 146
 crates/autospec-cli/tests/support/foreground_accountability_gh.sh 44
 crates/autospec-cli/tests/support/sleeping_autonomous_gh.sh 75
-install.sh 1624
+install.sh 1687
 mutation-adapters/bash-mutate.sh 173
 mutation-adapters/go-mutesting.sh 57
 mutation-adapters/mutmut.sh 65
@@ -46,7 +46,7 @@ scripts/autonomous-priority-match.sh 145
 scripts/autonomous-promote-open-issues.sh 784
 scripts/autonomous-provenance.sh 208
 scripts/autonomous-resilience.sh 801
-scripts/autonomous-runtime-refresh.sh 350
+scripts/autonomous-runtime-refresh.sh 365
 scripts/autonomous-self-improvement.sh 397
 scripts/autonomous-spend-ledger.sh 514
 scripts/autonomous-usage-governor.sh 292
@@ -176,7 +176,7 @@ scripts/autospec-runtime-config.sh 204
 scripts/autospec-runtime-evidence-status.sh 4
 scripts/autospec-runtime-feature-status.sh 4
 scripts/autospec-runtime-implementation-plan.sh 4
-scripts/autospec-runtime-install.sh 467
+scripts/autospec-runtime-install.sh 506
 scripts/autospec-runtime-worktree-cleanup.sh 8
 scripts/autospec-security-privacy-audit.sh 4
 scripts/autospec-security-privacy-status.sh 6
@@ -782,8 +782,9 @@ skills/autospec/uninstall.sh 134
 templates/generated/harness-runtime-aliases.sh 18
 tests/.m1.bats 40
 tests/.m2.bats 68
-tests/agent-env-install.bats 55
+tests/agent-env-install.bats 56
 tests/agent-env.bats 180
+tests/agent-env-wrapper.bats 160
 tests/agents-md/test_subagent_matrix.bats 102
 tests/architecture-fitness/test_fitness_engine.bats 171
 tests/assemble-impl-prompt.bats 101
@@ -1109,7 +1110,7 @@ tests/install/test_helpers.sh 32
 tests/install/test_install_dry_run.sh 19
 tests/install/test_install_schemas.sh 121
 tests/install/test_required_dependencies.sh 377
-tests/install/test_runtime_generations.bats 522
+tests/install/test_runtime_generations.bats 646
 tests/install/test_skill_reference_shipping.sh 69
 tests/install/test_star_prompt.sh 155
 tests/install/test_update_flag.sh 23
