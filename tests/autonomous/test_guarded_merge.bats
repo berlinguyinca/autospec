@@ -56,6 +56,10 @@ if [ "$1" = "api" ]; then
         *"/labels"*)
             [ "${LABEL_API_FAIL:-0}" = "1" ] && exit 1
             exit 0 ;;
+        *"/contents/Cargo.toml"*)
+            # The PR head is a Rust workspace only when REPO_HAS_CARGO=1.
+            [ "${REPO_HAS_CARGO:-0}" = "1" ] && exit 0
+            exit 1 ;;
     esac
     exit 0
 fi
@@ -366,6 +370,7 @@ install_cargo_stub() {
     cat > "$TMP/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 printf 'cargo %s\n' "$*" >> "${CARGO_LOG:?}"
+if [ "$1" = "test" ]; then exit "${CARGO_TEST_RC:-0}"; fi
 exit "${CARGO_RC:-0}"
 CARGO
     chmod +x "$TMP/bin/cargo"
@@ -495,4 +500,73 @@ make_build_repo() {
     grep -q "pr merge 58" "$GH_LOG"
     # The throwaway worktree must not leak.
     [ "$(git -C "$TMP/brepo" worktree list | wc -l)" -eq 1 ]
+}
+
+# ── Fail-closed local build for Rust repos (cwd-independence) ───────────────
+# A merge invoked from a cwd that is not the target's checkout used to
+# warn-skip the build AND the shell-ratchet test, so a red main slipped in.
+# When the PR head carries a Cargo.toml, a skip is now an exit-2 refusal.
+
+@test "local build: Rust repo + cwd without Cargo.toml -> refuses (exit 2), NOT merged" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 60 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    grep -q "local build cannot run" <<<"$output"
+    ! grep -q "pr merge 60" "$GH_LOG"
+}
+
+@test "local build: Rust repo + head not present locally -> refuses (exit 2)" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 61 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    ! grep -q "pr merge 61" "$GH_LOG"
+}
+
+@test "local build: Rust repo + --no-require-local-build is the explicit opt-out" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 62 --repo o/r --fenced-surfaces "$TMP/fenced.yml" --no-require-local-build
+    [ "$status" -eq 0 ]
+    grep -q "pr merge 62" "$GH_LOG"
+}
+
+@test "ratchet: head with the shell-ratchet test runs it after the build" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    mkdir -p "$TMP/brepo/crates/autospec-core/tests"
+    : > "$TMP/brepo/crates/autospec-core/tests/shell_ratchet_allowlist.rs"
+    git -C "$TMP/brepo" add -A
+    git -C "$TMP/brepo" -c user.email=t@t -c user.name=t commit -q -m ratchet
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 63 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "cargo test -p autospec-core --test shell_ratchet_allowlist" "$CARGO_LOG"
+    grep -q "pr merge 63" "$GH_LOG"
+}
+
+@test "ratchet: a red shell-ratchet test blocks the merge" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    mkdir -p "$TMP/brepo/crates/autospec-core/tests"
+    : > "$TMP/brepo/crates/autospec-core/tests/shell_ratchet_allowlist.rs"
+    git -C "$TMP/brepo" add -A
+    git -C "$TMP/brepo" -c user.email=t@t -c user.name=t commit -q -m ratchet
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)" CARGO_TEST_RC=101
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 64 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 1 ]
+    grep -q "blocked local_build_failed" <<<"$output"
+    ! grep -q "pr merge 64" "$GH_LOG"
 }
