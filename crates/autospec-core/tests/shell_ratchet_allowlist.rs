@@ -298,3 +298,28 @@ fn the_reseed_helper_writes_the_allowlist_from_the_tree() {
     }
     seeded.save(&path).expect("the reseed write must succeed");
 }
+
+#[test]
+fn the_shipped_allowlist_carries_no_slack_above_the_measured_counts() {
+    // "An entry may only fall" is only a ceiling if entries track reality: an
+    // entry above its file's count is headroom a later change can spend
+    // without a documented raise. A change that removes shell lowers the
+    // entries it touches in the same commit, so slack never accumulates.
+    let root = repo_root();
+    let surface = measure(&root).expect("measuring the repository must succeed");
+    let shipped = Allowlist::load(&root.join("tests/fixtures/shell-ratchet-allowlist.txt"))
+        .expect("the shipped allowlist must parse");
+    let slack: Vec<String> = surface
+        .per_file
+        .iter()
+        .filter_map(|(path, lines)| match shipped.get(path) {
+            Some(entry) if entry > *lines => Some(format!("{path}: entry {entry} > count {lines}")),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        slack.is_empty(),
+        "lower these allowlist entries to their measured counts:\n{}",
+        slack.join("\n")
+    );
+}
