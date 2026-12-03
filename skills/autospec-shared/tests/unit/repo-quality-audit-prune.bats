@@ -103,3 +103,13 @@ teardown() {
     run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
     [ "$status" -eq 0 ]
 }
+
+@test "tracked-file scan works when bash on PATH is /bin/bash (3.2 on macOS)" {
+    git -C "$REPO" init -q && git -C "$REPO" add package.json src tests
+    git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm init
+    mkdir -p "$TEST_TMP/oldbash" && ln -s /bin/bash "$TEST_TMP/oldbash/bash"
+    run env PATH="$TEST_TMP/oldbash:$PATH" AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
