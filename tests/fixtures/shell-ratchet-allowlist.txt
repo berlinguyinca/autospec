@@ -118,7 +118,7 @@ scripts/autospec-generate-report-artifacts.sh 4
 scripts/autospec-generate-runtime-feature.sh 4
 scripts/autospec-generate-screenshot-contact-sheet.sh 4
 scripts/autospec-generate-tutorial-artifacts.sh 4
-scripts/autospec-guarded-merge.sh 408
+scripts/autospec-guarded-merge.sh 437
 scripts/autospec-guide-issue.sh 69
 scripts/autospec-impact-analysis.sh 5
 scripts/autospec-initiative-contract.sh 131
@@ -228,8 +228,8 @@ scripts/ci-wait-cleanup.sh 31
 scripts/ci-wait-poll.sh 72
 scripts/ci-wait.sh 158
 scripts/claim-guard.sh 656
-scripts/classify-language.sh 488
-scripts/classify-model-fit.sh 317
+scripts/classify-language.sh 460
+scripts/classify-model-fit.sh 257
 scripts/clippy-baseline.sh 188
 scripts/compose-pr-body.sh 129
 scripts/compute-release-verdict.sh 75
@@ -515,7 +515,7 @@ skills/autospec-persona/uninstall.sh 132
 skills/autospec-playwright/install.sh 150
 skills/autospec-playwright/uninstall.sh 125
 skills/autospec-playwright/validate.sh 67
-skills/autospec-project/install.sh 230
+skills/autospec-project/install.sh 223
 skills/autospec-project/uninstall.sh 67
 skills/autospec-qa/install.sh 190
 skills/autospec-qa/scripts/qa-visual-findings.sh 57
@@ -558,7 +558,7 @@ skills/autospec-run/tests/integration/phase55-docs-completeness.bats 116
 skills/autospec-run/tests/phase4-fab-routing.bats 62
 skills/autospec-run/tests/phase55-fab-completeness.bats 134
 skills/autospec-run/tests/post-token-report.bats 209
-skills/autospec-run/tests/reviewer-tier.bats 61
+skills/autospec-run/tests/reviewer-tier.bats 58
 skills/autospec-run/tests/test_watchdog_claim_timeout.bats 223
 skills/autospec-run/uninstall.sh 134
 skills/autospec-secaudit/install.sh 223
@@ -589,7 +589,7 @@ skills/autospec-shared/scripts/discovery-userspace-usage.sh 116
 skills/autospec-shared/scripts/doc-freshness-tier.sh 232
 skills/autospec-shared/scripts/emit-event.sh 51
 skills/autospec-shared/scripts/emit-gaps.sh 146
-skills/autospec-shared/scripts/ensure-tool.sh 250
+skills/autospec-shared/scripts/ensure-tool.sh 241
 skills/autospec-shared/scripts/explore-constitution.sh 104
 skills/autospec-shared/scripts/explore-learnings.sh 160
 skills/autospec-shared/scripts/explore-ledger.sh 403
@@ -648,7 +648,7 @@ skills/autospec-shared/tests/grooming-config.bats 79
 skills/autospec-shared/tests/integration/cross-tool-roundtrip.bats 145
 skills/autospec-shared/tests/integration/gap-remediation-compose.bats 114
 skills/autospec-shared/tests/integration/install-doc-drift.bats 146
-skills/autospec-shared/tests/integration/lang-matrix.bats 303
+skills/autospec-shared/tests/integration/lang-matrix.bats 302
 skills/autospec-shared/tests/integration/rollback.bats 99
 skills/autospec-shared/tests/integration/run-against-target.bats 210
 skills/autospec-shared/tests/unit/advisor-config.bats 83
@@ -667,7 +667,7 @@ skills/autospec-shared/tests/unit/check-doc-drift.bats 411
 skills/autospec-shared/tests/unit/detect-monitor-exit-mode.bats 118
 skills/autospec-shared/tests/unit/diary-write.bats 147
 skills/autospec-shared/tests/unit/ensure-tool-scanners.bats 26
-skills/autospec-shared/tests/unit/ensure-tool.bats 280
+skills/autospec-shared/tests/unit/ensure-tool.bats 270
 skills/autospec-shared/tests/unit/explore-constitution.bats 70
 skills/autospec-shared/tests/unit/explore-learnings.bats 89
 skills/autospec-shared/tests/unit/explore-ledger.bats 333
@@ -789,7 +789,7 @@ tests/agents-md/test_subagent_matrix.bats 102
 tests/architecture-fitness/test_fitness_engine.bats 171
 tests/assemble-impl-prompt.bats 101
 tests/audit-suppressions.bats 241
-tests/autonomous/test_accessibility_workstream.bats 94
+tests/autonomous/test_accessibility_workstream.bats 93
 tests/autonomous/test_accountability_docs_contract.bats 42
 tests/autonomous/test_blast_radius_quarantine.bats 122
 tests/autonomous/test_boundary_guardrails.bats 95
@@ -812,7 +812,7 @@ tests/autonomous/test_explore_drain_watchdog_default.bats 9
 tests/autonomous/test_explore_harness_cleanup.bats 10
 tests/autonomous/test_explore_parent_liveness.bats 11
 tests/autonomous/test_explore_verifier_bridge.bats 7
-tests/autonomous/test_guarded_merge.bats 448
+tests/autonomous/test_guarded_merge.bats 561
 tests/autonomous/test_guardrails_foundation.bats 211
 tests/autonomous/test_idle_rescan.bats 123
 tests/autonomous/test_immutable_verifier.bats 100
@@ -924,7 +924,7 @@ tests/autospec-log-status.bats 185
 tests/autospec-monitor-recovery-split.bats 53
 tests/autospec-process-wait.bats 120
 tests/autospec-repo-lock.bats 138
-tests/autospec-run-agent-env-contract.bats 55
+tests/autospec-run-agent-env-contract.bats 54
 tests/autospec-run-impl-retry.bats 125
 tests/autospec-run-wait-failure.bats 68
 tests/autospec-run/test_batch_claim_startup_evidence.bats 263
@@ -977,8 +977,8 @@ tests/bundle-static-context-memory-dir.bats 97
 tests/bundle-static-context-reviewer.bats 179
 tests/bundle-static-context.bats 464
 tests/ci-concurrency-group.bats 187
-tests/ci-wait.bats 239
-tests/classify-model-fit.bats 73
+tests/ci-wait.bats 234
+tests/classify-model-fit.bats 70
 tests/cli/test_homebrew_formula.bats 74
 tests/cli/test_init_install.bats 28
 tests/cli/test_rust_workflow.bats 100
@@ -1099,12 +1099,12 @@ tests/install-implementer-precommit.bats 112
 tests/install-rollover.bats 107
 tests/install/fleet-install.bats 51
 tests/install/project-board-install.bats 163
-tests/install/test_autospec_bin_path.sh 208
+tests/install/test_autospec_bin_path.sh 199
 tests/install/test_bootstrap_dependencies.sh 113
 tests/install/test_claude_md_merge.sh 27
 tests/install/test_codex_check.sh 36
 tests/install/test_codex_sandbox_dependency.sh 563
-tests/install/test_ecosystem_bootstrap_dry_run.sh 21
+tests/install/test_ecosystem_bootstrap_dry_run.sh 15
 tests/install/test_gitignore_offer.sh 71
 tests/install/test_helpers.sh 32
 tests/install/test_install_dry_run.sh 19
@@ -1112,7 +1112,7 @@ tests/install/test_install_schemas.sh 121
 tests/install/test_required_dependencies.sh 377
 tests/install/test_runtime_generations.bats 646
 tests/install/test_skill_reference_shipping.sh 69
-tests/install/test_star_prompt.sh 161
+tests/install/test_star_prompt.sh 155
 tests/install/test_update_flag.sh 23
 tests/installer-harness-coverage.bats 66
 tests/integration/control-plane-events.bats 11
@@ -1216,7 +1216,7 @@ tests/resolve-spec-supersession.bats 124
 tests/resume/test_resume_scan.bats 478
 tests/resume/test_run_registry.bats 103
 tests/resume/test_supervisor.bats 245
-tests/resume/test_watchdog_gc.bats 206
+tests/resume/test_watchdog_gc.bats 128
 tests/reuse-lens/test_interrogation_ledger.bats 197
 tests/reviewer/test_reuse_lens.bats 246
 tests/route-decide-allowlist.bats 141
@@ -1361,7 +1361,7 @@ tests/unit/test_autospec_worker_soak.bats 62
 tests/unit/test_baseline_composition.bats 150
 tests/unit/test_ci_wait.bats 161
 tests/unit/test_classify_lang_labels.bats 219
-tests/unit/test_classify_language.bats 385
+tests/unit/test_classify_language.bats 377
 tests/unit/test_codex_subagent_context_policy.bats 15
 tests/unit/test_constitution_rules.bats 234
 tests/unit/test_constitution_validation.bats 132
@@ -1412,7 +1412,7 @@ tests/unit/test_sizing_caps.bats 94
 tests/unit/test_sizing_trio_atomic.bats 119
 tests/unit/test_spec_coverage_closure.bats 134
 tests/unit/test_spec_implementation_sweep.bats 163
-tests/unit/test_spec_pr_auto_merge.bats 82
+tests/unit/test_spec_pr_auto_merge.bats 79
 tests/unit/test_stack_detection.bats 138
 tests/unit/test_stop_inline_subagent_regex.bats 51
 tests/unit/test_stop_sentinel_check.bats 100
