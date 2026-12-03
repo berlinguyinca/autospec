@@ -118,7 +118,7 @@ scripts/autospec-generate-report-artifacts.sh 4
 scripts/autospec-generate-runtime-feature.sh 4
 scripts/autospec-generate-screenshot-contact-sheet.sh 4
 scripts/autospec-generate-tutorial-artifacts.sh 4
-scripts/autospec-guarded-merge.sh 430
+scripts/autospec-guarded-merge.sh 437
 scripts/autospec-guide-issue.sh 69
 scripts/autospec-impact-analysis.sh 5
 scripts/autospec-initiative-contract.sh 131
@@ -811,7 +811,7 @@ tests/autonomous/test_explore_drain_watchdog_default.bats 9
 tests/autonomous/test_explore_harness_cleanup.bats 10
 tests/autonomous/test_explore_parent_liveness.bats 11
 tests/autonomous/test_explore_verifier_bridge.bats 7
-tests/autonomous/test_guarded_merge.bats 516
+tests/autonomous/test_guarded_merge.bats 561
 tests/autonomous/test_guardrails_foundation.bats 211
 tests/autonomous/test_idle_rescan.bats 123
 tests/autonomous/test_immutable_verifier.bats 100

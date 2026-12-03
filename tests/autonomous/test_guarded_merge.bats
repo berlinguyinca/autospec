@@ -58,7 +58,12 @@ if [ "$1" = "api" ]; then
             exit 0 ;;
         *"/contents/Cargo.toml"*)
             # The PR head is a Rust workspace only when REPO_HAS_CARGO=1.
+            # REPO_HAS_CARGO=err simulates a non-404 API failure (rate limit).
             [ "${REPO_HAS_CARGO:-0}" = "1" ] && exit 0
+            if [ "${REPO_HAS_CARGO:-0}" = "err" ]; then
+                echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+            fi
+            echo "gh: Not Found (HTTP 404)" >&2
             exit 1 ;;
     esac
     exit 0
@@ -569,4 +574,48 @@ make_build_repo() {
     [ "$status" -eq 1 ]
     grep -q "blocked local_build_failed" <<<"$output"
     ! grep -q "pr merge 64" "$GH_LOG"
+}
+
+@test "local build: Cargo.toml probe fails with a non-404 error -> refuses (exit 2), NOT merged" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=err
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 65 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    ! grep -q "pr merge 65" "$GH_LOG"
+}
+
+@test "local build: Cargo.toml probe 404 -> non-Rust, warn-skip, still merges" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=0
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 66 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "local-build-skipped" <<<"$output"
+    grep -q "pr merge 66" "$GH_LOG"
+}
+
+@test "ratchet: head without the shell-ratchet test runs only the build" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 67 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "cargo build --workspace --all-targets" "$CARGO_LOG"
+    ! grep -q "cargo test" "$CARGO_LOG"
+}
+
+@test "local build: the refusal comment names both the build and the ratchet test" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)" CARGO_RC=101
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 68 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 1 ]
+    grep -q "shell_ratchet_allowlist" "$GH_LOG"
 }

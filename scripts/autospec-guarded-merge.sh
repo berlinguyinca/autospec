@@ -207,11 +207,18 @@ fi
 #    and read the exit status before spending CI-gate time on it. Fail-closed
 #    on a failed build; warn-skip only when no local build of the head is
 #    possible (the CI-conclusion gate below then remains the authority).
-# A skip is only safe for a repo with nothing to build. If the PR head carries a Cargo.toml the
+# A warn-skip applies only to a head with no Cargo.toml (an explicit HTTP 404 on the probe). If the
+# head carries one, or the probe fails for any other reason (rate limit, auth, network, 5xx), the
 # local build and the shell-ratchet test are mandatory: refuse (2) rather than skip, so running
 # from a cwd that is not the target checkout can no longer let a red main through.
 _lb_skip() {
-    if gh api "repos/$REPO/contents/Cargo.toml?ref=$_pin" --silent >/dev/null 2>&1; then
+    _lb_probe_rc=0
+    _lb_probe_err="$(gh api "repos/$REPO/contents/Cargo.toml?ref=$_pin" --silent 2>&1 >/dev/null)" || _lb_probe_rc=$?
+    if [ "$_lb_probe_rc" != "0" ] && ! printf '%s' "$_lb_probe_err" | grep -qiE 'HTTP 404|Not Found'; then
+        printf 'autospec-guarded-merge: %s; could not tell whether %s is a Rust workspace (%s); refusing (pass --build-dir, or --no-require-local-build to opt out)\n' "$1" "$REPO" "$_lb_probe_err" >&2
+        return 2
+    fi
+    if [ "$_lb_probe_rc" = "0" ]; then
         printf 'autospec-guarded-merge: %s; %s is a Rust workspace so the local build cannot run (pass --build-dir to its checkout, or --no-require-local-build to opt out)\n' "$1" "$REPO" >&2
         return 2
     fi
@@ -319,7 +326,7 @@ if [ "$REQUIRE_LOCAL_BUILD" = "1" ]; then
         _lb_gate_rc=$?
     fi
     if [ "$_lb_gate_rc" = "1" ]; then
-        gh pr comment "$PR" --repo "$REPO" --body "$(printf 'Refused by the merge-time local-build gate: `cargo build --workspace --all-targets` against the PR head commit exited non-zero. Not merged.\n\nFix the build, or re-run the merge with `--no-require-local-build` if the failure is known-unrelated and accepted.')" >/dev/null 2>&1 || true
+        gh pr comment "$PR" --repo "$REPO" --body "$(printf 'Refused by the merge-time local-build gate: `cargo build --workspace --all-targets` or the `shell_ratchet_allowlist` test against the PR head commit exited non-zero. Not merged.\n\nFix the build, or re-run the merge with `--no-require-local-build` if the failure is known-unrelated and accepted.')" >/dev/null 2>&1 || true
         printf 'blocked local_build_failed\n'
         _cleanup
         exit 1
