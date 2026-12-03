@@ -986,11 +986,12 @@ write_runtime_json() {
 }
 
 SCAN_EXCLUDE_RE='(^|/)(\.git|node_modules|\.autospec|\.claude|target|vendor|\.angular|\.next)/|^(dist|build|coverage|out|public/build)/'
-SCAN_EXCLUDE_RE='(^|/)(\.git|node_modules|\.autospec|\.claude|target|vendor|\.angular|\.next)/|^(dist|build|coverage|out|public/build)/'
 source_scan_find() {
   # In a git work tree scan only tracked, non-generated files (never untracked/ignored dirs or nested worktrees).
-  git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 && { git -C "$REPO" ls-files -z | grep -zEv "$SCAN_EXCLUDE_RE" |
-    xargs -0 -r -n 500 bash -c 'r=$1 n=$2; shift 2; p=("${@:1:n}"); shift "$n"; find "${@/#/$r/}" -maxdepth 0 "${p[@]}"' _ "$REPO" "$#" "$@" 2>/dev/null || true; return 0; }
+  # Only when REPO is itself the work-tree root and has tracked files (not nested-untracked or a fresh init).
+  [ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null | { read -r t && cd "$t" && pwd -P; })" = "$(cd "$REPO" && pwd -P)" ] &&
+    git -C "$REPO" ls-files -z | head -c1 | grep -q . && { git -C "$REPO" ls-files -z | grep -zEv "$SCAN_EXCLUDE_RE" |
+    xargs -0 -r -n 500 bash -c 'r=$1 n=$2; shift 2; p=("${@:1:n}"); shift "$n"; find "${@/#/"$r"/}" -maxdepth 0 "${p[@]}"' _ "$REPO" "$#" "$@" 2>/dev/null || true; return 0; }
   # -name prunes at any depth (per-crate target/, .claude worktrees are repo copies);
   # -path stays root-anchored for names real source also uses, e.g. src/build/.
   find "$REPO" \( -name .git -o -name node_modules -o -name .autospec -o -name .claude -o -name target \

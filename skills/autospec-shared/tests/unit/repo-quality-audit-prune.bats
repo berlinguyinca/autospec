@@ -81,3 +81,25 @@ teardown() {
     run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
     [ "$status" -eq 0 ]
 }
+
+@test "a repo nested untracked inside another git repo still falls back to the walk" {
+    git -C "$TEST_TMP" init -q
+    printf 'console.log(1);\n%.0s' 1 2 3 4 5 6 7 8 > "$REPO/src/app.js"
+
+    run env AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "a fresh git init with no commits falls back to the walk" {
+    git -C "$REPO" init -q
+    printf 'console.log(1);\n%.0s' 1 2 3 4 5 6 7 8 > "$REPO/src/app.js"
+
+    run env AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
