@@ -681,7 +681,7 @@ skills/autospec-shared/tests/unit/listener-match.bats 263
 skills/autospec-shared/tests/unit/mempalace-mine.bats 133
 skills/autospec-shared/tests/unit/pii-ui-fixture.bats 13
 skills/autospec-shared/tests/unit/repo-quality-audit-maintainability.bats 236
-skills/autospec-shared/tests/unit/repo-quality-audit-prune.bats 53
+skills/autospec-shared/tests/unit/repo-quality-audit-prune.bats 98
 skills/autospec-shared/tests/unit/repo-quality-audit-route-coverage.bats 219
 skills/autospec-shared/tests/unit/repo-quality-audit.bats 682
 skills/autospec-shared/tests/unit/run-batch-start.bats 51
