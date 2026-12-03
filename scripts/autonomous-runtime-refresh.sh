@@ -40,7 +40,8 @@ autospec_runtime_file_sha256() {
 # (ELF, Mach-O, or a #! script) begins that way; an all-zero copy does.
 autospec_runtime_binary_header_zero() {
     local head
-    head=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') || return 0
+    [ -r "$1" ] || return 0
+    head=$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')
     [ -z "$head" ] || [ "$head" = 00000000 ]
 }
 

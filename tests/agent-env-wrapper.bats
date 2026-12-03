@@ -136,6 +136,44 @@ run_pty() {
   [[ "$output" != *"cannot start"* ]]
 }
 
+@test "a shebang-plus-zeros binary is reported with its exit status, not as corrupt" {
+  { printf '#!/u'; head -c 4096 /dev/zero; } > "$T/bad/autospec"
+  chmod +x "$T/bad/autospec"
+  run_wrapper "$T/bad/autospec" session -- "$T/harness"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"fails to execute (exit 127)"* ]]
+  [[ "$output" != *"problem: binary is corrupt"* ]]
+}
+
+@test "diagnosis names both opt-in variables and respects state/runtime root overrides" {
+  run env HOME="$T/home" AUTOSPEC_BIN="$T/bad/autospec" AUTOSPEC_RUNTIME_ROOT="$T/rt" \
+    "$WRAPPER" session -- "$T/harness" </dev/null
+  [[ "$output" == *"AUTOSPEC_ENV_FALLBACK=1"* ]]
+  [[ "$output" == *"AUTOSPEC_ENV_DISABLE=1"* ]]
+  [[ "$output" == *"$T/rt/current"* ]]
+  [[ "$output" == *"chmod -R u+w"* ]]
+  [[ "$output" != *"$T/home/.autospec/runtime-generations"* ]]
+  run env HOME="$T/home" AUTOSPEC_BIN="$T/bad/autospec" AUTOSPEC_STATE_ROOT="$T/st" \
+    "$WRAPPER" session -- "$T/harness" </dev/null
+  [[ "$output" == *"$T/st/runtime-generations/current"* ]]
+}
+
+@test "AUTOSPEC_ENV_DISABLE=1 is consent to run the command directly" {
+  run env HOME="$T/home" AUTOSPEC_BIN="$T/bad/autospec" AUTOSPEC_ENV_DISABLE=1 \
+    "$WRAPPER" session -- "$T/harness" x </dev/null
+  [ "$status" -eq 0 ]
+  [ "$(cat "$HARNESS_LOG")" = "ran x" ]
+}
+
+@test "pty: an unanswered prompt times out as no" {
+  AUTOSPEC_BIN_UNDER_TEST="$T/bad/autospec"
+  cmd=$(printf '%q ' env HOME="$T/home" AUTOSPEC_BIN="$T/bad/autospec" AUTOSPEC_ENV_PROMPT_TIMEOUT=1 "$WRAPPER" session -- "$T/harness")
+  run bash -c '(sleep 6) | script -qec "$1" /dev/null' _ "$cmd"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"timed out"* ]]
+  [ ! -e "$HARNESS_LOG" ]
+}
+
 @test "wrapper is bash 3.2 safe and shellcheck clean" {
   ! grep -nE 'declare -A|mapfile|readarray|\$\{[a-z_]+,,\}|\$\{[a-z_]+\^\^\}|&>>|\|&' "$WRAPPER"
   if command -v shellcheck >/dev/null; then shellcheck "$WRAPPER"; fi

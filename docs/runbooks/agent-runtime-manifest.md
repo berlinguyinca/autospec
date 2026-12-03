@@ -8,12 +8,13 @@ command family.
 
 The `agent-env`/`autospec-env` wrappers pre-flight `$AUTOSPEC_BIN` (default
 `~/.autospec/bin/autospec`) with `autospec project --help`. If the binary is missing, not
-executable or corrupt they print the path, the likely cause and the fix (roll back
-`~/.autospec/runtime-generations/current` or rerun the installer). For
+executable or corrupt they print the path, the likely cause and the fix (rerun the installer, which moves a corrupt generation aside and rebuilds, or roll back
+`runtime-generations/current`; generations are read-only, so `chmod -R u+w` before `rm -rf`). For
 `session -- <cmd>` on a TTY they then ask `Run <cmd> without autospec? [y/N]`; without a TTY
-they exit 1 unless `AUTOSPEC_ENV_FALLBACK=1` is set, which runs `<cmd>` directly with a warning.
+they exit 1. `AUTOSPEC_ENV_FALLBACK=1` or `AUTOSPEC_ENV_DISABLE=1` runs `<cmd>` directly with a warning;
+the prompt times out (as no) after 120 seconds.
 The installer refuses to publish a binary whose copy differs from the build output or that
-cannot run (`copy-mismatch`, `binary-not-runnable`, `generation-binary-corrupt`).
+cannot run (`copy-mismatch`, `binary-not-runnable`).
 
 ## Commands
 

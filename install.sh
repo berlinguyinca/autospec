@@ -219,18 +219,31 @@ if [ ! -e "$bin" ]; then
     problem="binary is missing"
 elif [ -d "$bin" ] || [ ! -x "$bin" ]; then
     problem="binary is not executable (check its path and permissions)"
-elif ! "$bin" project --help >/dev/null 2>&1 </dev/null; then
-    problem="binary is corrupt (not an executable file)"
+else
+    smoke_err=$("$bin" project --help 2>&1 >/dev/null </dev/null)
+    smoke_rc=$?
+    if [ "$smoke_rc" -ne 0 ]; then
+        header=$(od -An -tx1 -N4 "$bin" 2>/dev/null | tr -d ' \n')
+        if [ -z "$header" ] || [ "$header" = 00000000 ]; then
+            problem="binary is corrupt (not an executable file)"
+        else
+            problem="binary fails to execute (exit $smoke_rc): $(printf '%s\n' "$smoke_err" | head -n 1)"
+        fi
+    fi
 fi
 if [ -z "$problem" ]; then
     exec "$bin" runtime env "$@"
 fi
+state_root="${AUTOSPEC_STATE_ROOT:-$HOME/.autospec}"
+runtime_root="${AUTOSPEC_RUNTIME_ROOT:-$state_root/runtime-generations}"
 {
     printf '%s: cannot start the autospec runtime.\n' "$name"
     printf '  binary:  %s\n' "$bin"
     printf '  problem: %s\n' "$problem"
-    printf '  fix:     roll back ~/.autospec/runtime-generations/current to a good generation,\n'
-    printf '           or rerun the autospec installer (install.sh) to rebuild the runtime.\n'
+    printf '  fix:     rerun the autospec installer (install.sh): it moves a corrupt generation aside\n'
+    printf '           and rebuilds. Or roll back: ln -sfn <good-digest> %s/current\n' "$runtime_root"
+    printf '           (generations are read-only; to delete one by hand: chmod -R u+w <dir> && rm -rf <dir>).\n'
+    printf '  bypass:  AUTOSPEC_ENV_FALLBACK=1 or AUTOSPEC_ENV_DISABLE=1 runs the command without autospec.\n'
 } >&2
 cmd_start=0
 if [ "${1:-}" = session ]; then
@@ -244,18 +257,21 @@ if [ "$cmd_start" -eq 0 ] || [ "$cmd_start" -gt "$#" ]; then
     exit 1
 fi
 shift $((cmd_start - 1))
+if [ "${AUTOSPEC_ENV_FALLBACK:-}" = 1 ] || [ "${AUTOSPEC_ENV_DISABLE:-}" = 1 ]; then
+    printf '%s: AUTOSPEC_ENV_FALLBACK/AUTOSPEC_ENV_DISABLE set; running %s without autospec.\n' "$name" "$1" >&2
+    exec "$@"
+fi
 if [ -t 0 ] && [ -t 2 ]; then
     printf 'Run %s without autospec? [y/N] ' "$1" >&2
     answer=""
-    read -r answer || answer=""
+    if ! read -r -t "${AUTOSPEC_ENV_PROMPT_TIMEOUT:-120}" answer; then
+        answer=""
+        printf '\n%s: prompt timed out; not running %s.\n' "$name" "$1" >&2
+    fi
     case "$answer" in
         y|Y|yes|YES|Yes) exec "$@" ;;
         *) exit 1 ;;
     esac
-fi
-if [ "${AUTOSPEC_ENV_FALLBACK:-}" = 1 ]; then
-    printf '%s: AUTOSPEC_ENV_FALLBACK=1 set; running %s without autospec.\n' "$name" "$1" >&2
-    exec "$@"
 fi
 exit 1
 WRAPPER

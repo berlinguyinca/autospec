@@ -55,7 +55,7 @@ finally:
 PY
 }
 
-runtime_fast_warm_generation() {
+runtime_fast_warm_python() {
     python3 - "$1" "$2" <<'PY'
 import hashlib, os, re, stat, sys
 repo_arg, state_root = sys.argv[1:]
@@ -139,6 +139,24 @@ try:
 except (OSError, ValueError):
     sys.exit(10)
 PY
+}
+
+# The python verifier only hashes; a sealed generation whose binary cannot run
+# (receipt matches the garbage) must not count as warm.
+runtime_fast_warm_generation() {
+    local binary
+    binary=$(runtime_fast_warm_python "$@") || return $?
+    autospec_runtime_smoke_binary "$binary" || return 10
+    printf '%s\n' "$binary"
+}
+
+# Move a corrupt sealed generation aside so the rebuild can take its place.
+runtime_quarantine_generation() {
+    local generation=$1 aside
+    aside="$GENERATIONS_ROOT/.corrupt.${generation##*/}.$(date -u '+%Y%m%dT%H%M%SZ').$$"
+    chmod -R u+w "$generation" 2>/dev/null || true
+    mv "$generation" "$aside" || { runtime_install_error "quarantine-failed: could not move $generation aside"; return 2; }
+    printf 'runtime-install: moved corrupt generation aside: %s\n' "$aside" >&2
 }
 
 runtime_snapshot_digest() {
@@ -395,6 +413,7 @@ runtime_warm_generation() {
         && [ "$receipt_identity" = "$target" ] && [ "$receipt_clean_before" = 1 ] \
         && [ "$receipt_clean_after" = 1 ] || return 1
     autospec_runtime_verify_generation "$REPO_CANONICAL" "$target" "$generation" || return 1
+    autospec_runtime_smoke_binary "$generation/autospec" || return 1
     printf '%s/autospec\n' "$generation"
 }
 
@@ -445,17 +464,16 @@ runtime_install_main() {
     SOURCE_DIGEST=$(printf '%s\n' "$pre_tuple" | sed -n '4p')
     if [ -z "$(git -C "$repo" status --porcelain --untracked-files=all 2>/dev/null)" ]; then CLEAN_BEFORE=1; else CLEAN_BEFORE=0; fi
     generation="$GENERATIONS_ROOT/$SOURCE_DIGEST"
-    if autospec_runtime_verify_generation "$repo" "$SOURCE_DIGEST" "$generation"; then
-        autospec_runtime_smoke_binary "$generation/autospec" \
-            || { runtime_install_error "binary-not-runnable: $generation/autospec fails to execute; remove $generation and rerun the installer"; return 2; }
+    if autospec_runtime_verify_generation "$repo" "$SOURCE_DIGEST" "$generation" \
+        && autospec_runtime_smoke_binary "$generation/autospec"; then
         runtime_publish_bin_link || return 2
         runtime_publish_pointer "$GENERATIONS_ROOT/current" "$SOURCE_DIGEST" || return 2
         printf '%s/autospec\n' "$generation"
         return 0
     fi
-    if [ -f "$generation/autospec" ] && autospec_runtime_binary_header_zero "$generation/autospec"; then
-        runtime_install_error "generation-binary-corrupt: $generation/autospec is not an executable file; remove $generation and rerun the installer"
-        return 2
+    if [ -f "$generation/autospec" ] && [ ! -L "$generation" ] \
+        && { autospec_runtime_binary_header_zero "$generation/autospec" || ! autospec_runtime_smoke_binary "$generation/autospec"; }; then
+        runtime_quarantine_generation "$generation" || return 2
     fi
     [ ! -e "$generation" ] && [ ! -L "$generation" ] || { runtime_install_error invalid-existing-generation; return 2; }
     STAGE_DIR="$GENERATIONS_ROOT/.stage.$SOURCE_DIGEST"
