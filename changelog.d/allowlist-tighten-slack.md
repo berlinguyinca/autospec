@@ -1,12 +1,10 @@
 # Shell-ratchet allowlist: tighten 18 entries that sat above their counts
 
-Eighteen allowlist entries carried headroom over their file's measured
-non-blank line count (298 lines in total), which a later change could spend
-without a documented raise. Each is lowered to exactly its count; no shell
-was added or removed. A new test,
-`the_shipped_allowlist_carries_no_slack_above_the_measured_counts`, keeps
-entries equal to reality from now on: a change that deletes shell lowers the
-matching entries in the same commit.
+One-off tightening: eighteen allowlist entries carried headroom over their
+file's measured non-blank line count (298 lines in total). Each is lowered to
+exactly its count; no shell was added or removed. This is not a new rule:
+per-file slack remains a legitimate part of the ratchet design, and nothing
+enforces zero slack.
 
     install.sh                                              1684 -> 1624
     scripts/classify-language.sh                             488 -> 460
