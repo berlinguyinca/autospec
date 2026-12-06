@@ -234,6 +234,21 @@ pub fn classify_report(report: &AgentReport) -> ArtifactOutcome {
             status: Status::Signalled.as_str().to_string(),
         };
     }
+    // An exit code is never proof the agent ran (#4794, the same rule as
+    // `triage`'s 1c and #4745): exit 0 with no session record or zero
+    // completed assistant turns started a process but never an agent, so the
+    // artifact beside it is unconvertible. A label that already names a
+    // failed run keeps its own name — checked above, assertion over inference
+    // — and a record without the two evidence keys is never reclassified.
+    if crate::fleet_dispatch::never_started(
+        report.agent_rc,
+        report.session_recorded,
+        report.assistant_turns,
+    ) {
+        return ArtifactOutcome::FailedRun {
+            status: crate::fleet_dispatch::AGENT_NEVER_STARTED_STATUS.to_string(),
+        };
+    }
     // The counters decide what a label may claim (#4665). A `VERIFIED` written
     // over 1150 of 10 073 tests is reported as `PARTIAL-COVERAGE`: the artifact
     // stays convertible, because a run that stopped short is not a run that
