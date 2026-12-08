@@ -625,3 +625,134 @@ fn subcommands_require_an_initiative_id() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("--id"), "{}", stderr(&output));
 }
+
+// ── #4796: specs → canonical task graph (compat_dag) ────────────────────────
+
+/// Two specs that share one file, and a registry seeded with the canonical
+/// graph built through `compat_dag::task_graph_from_specs`. `ready` must
+/// block the second task with a predicted collision instead of leasing both.
+fn collision_fixture(name: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    let first_dir = fixture.root.join("specs/first");
+    let second_dir = fixture.root.join("specs/second");
+    fs::create_dir_all(&first_dir).expect("first spec dir");
+    fs::create_dir_all(&second_dir).expect("second spec dir");
+    fs::write(
+        first_dir.join("spec.md"),
+        "# First Spec Title\n\n## Version\n\nV1\n\n## Objective\n\nSeed the queue.\n\n## Files To Create/Modify\n\n- `crates/shared/queue.rs`\n",
+    )
+    .expect("first spec");
+    fs::write(
+        second_dir.join("spec.md"),
+        "# Second Spec Title\n\n## Version\n\nV1\n\n## Objective\n\nExtend the queue.\n\n## Dependencies\n\n- v1-first-spec-title\n\n## Files To Create/Modify\n\n- `crates/shared/queue.rs`\n",
+    )
+    .expect("second spec");
+
+    let specs = ["first", "second"]
+        .iter()
+        .map(|dir| {
+            let source = fs::read_to_string(fixture.root.join("specs").join(dir).join("spec.md"))
+                .expect("spec source");
+            autospec_core::spec::parse_spec(&source).expect("parses")
+        })
+        .collect::<Vec<_>>();
+    let graph = autospec_core::initiative::compat_dag::task_graph_from_specs(
+        &specs,
+        repository("github.com/InferWeave/autospec"),
+        plan_id(),
+    )
+    .expect("acyclic spec list");
+    let workspace = workspace();
+    fixture.seed(&workspace, &graph);
+    // Write the registry spec so the CLI's load path can derive the canonical
+    // requirement mapping through compat_dag, the way a real registry does.
+    let registry_spec = |source: &str| {
+        fs::read_to_string(fixture.root.join("specs").join(source)).expect("spec source")
+    };
+    let combined = format!(
+        "{}\n{}",
+        registry_spec("first/spec.md"),
+        registry_spec("second/spec.md")
+    );
+    fs::write(fixture.store().path(&InitiativeArtifact::Spec), combined).expect("registry spec");
+    fixture
+}
+
+#[test]
+fn ready_blocks_a_spec_task_that_collides_with_another() {
+    let fixture = collision_fixture("ready-predicted-collision");
+
+    // Lease the second task so the first one is the candidate against a
+    // holder, and mark the second Verified so the candidate's dependency is
+    // satisfied: the block must come from the shared file, not from ordering.
+    let holder = task_id("TASK-0002");
+    let mut graph: TaskGraph = fixture
+        .store()
+        .read_json(&InitiativeArtifact::TaskGraph { version: 1 })
+        .expect("task graph");
+    let holder_task = graph.get_mut(&holder).expect("holder task");
+    holder_task.state = TaskState::Leased;
+    holder_task.lease = Some(autospec_core::initiative::task::Lease {
+        session_name: "pi-1".to_string(),
+        expires_at: 9_999_999_999,
+    });
+    write(
+        &fixture.store(),
+        &InitiativeArtifact::TaskGraph { version: 1 },
+        &graph,
+    );
+
+    let output = fixture.run(&["ready", "--id", INITIATIVE, "--json", "--now", "1772000000"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let schedule = json(&output);
+    let blocked = schedule["blocked"]
+        .as_object()
+        .expect("blocked map")
+        .clone();
+    let second = blocked
+        .values()
+        .find(|reason| reason["reason"] == "predicted_collision")
+        .unwrap_or_else(|| panic!("no PredictedCollision in {blocked:?}"));
+    assert_eq!(second["holder"], holder.to_string());
+    assert!(
+        second["shared"]
+            .as_array()
+            .expect("shared")
+            .iter()
+            .any(|entry| entry == "crates/shared/queue.rs"),
+        "{second}"
+    );
+}
+
+#[test]
+fn ready_releases_a_spec_task_whose_files_do_not_collide() {
+    let fixture = collision_fixture("ready-no-collision");
+    // The first task is Verified, so the second one's dependency is
+    // satisfied; its file differs from the holder's, so nothing predicts a
+    // collision and it is released.
+    let store = fixture.store();
+    let mut graph: TaskGraph = store
+        .read_json(&InitiativeArtifact::TaskGraph { version: 1 })
+        .expect("task graph");
+    let first = task_id("TASK-0001");
+    graph.get_mut(&first).expect("first task").state = TaskState::Verified;
+    let second = task_id("TASK-0002");
+    let second_task = graph.get_mut(&second).expect("second task");
+    second_task.affects = vec![autospec_core::initiative::collision::AffectedSurface {
+        path: "crates/shared/other.rs".to_string(),
+        symbols: Vec::new(),
+    }];
+    write(
+        &store,
+        &InitiativeArtifact::TaskGraph { version: 1 },
+        &graph,
+    );
+
+    let output = fixture.run(&["ready", "--id", INITIATIVE, "--json", "--now", "1772000000"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let schedule = json(&output);
+    let ready = schedule["ready"].as_array().expect("ready array");
+    assert!(ready.iter().any(|entry| entry == "TASK-0002"), "{schedule}");
+}

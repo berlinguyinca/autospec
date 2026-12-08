@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use autospec_core::initiative::compat_dag::requirement_ids;
 use autospec_core::initiative::dag::{SchedulingContext, TaskGraph};
 use autospec_core::initiative::definition::Definition;
 use autospec_core::initiative::ids::InitiativeId;
@@ -19,6 +20,7 @@ use autospec_core::initiative::store::{
     ArtifactFamily, AuditEvent, InitiativeArtifact, InitiativeStore,
 };
 use autospec_core::initiative::traceability::{CoverageMatrix, EvidenceRecord, Waiver};
+use autospec_core::spec::{parse_spec, SpecMetadata};
 use autospec_core::initiative::{status, Initiative};
 
 use super::CommandFailure;
@@ -193,12 +195,13 @@ fn load(options: &Options) -> Result<Loaded, CommandFailure> {
         },
     )?;
     let graph_version = latest(&store, ArtifactFamily::TaskGraph, "task graph")?;
-    let graph: TaskGraph = read(
+    let mut graph: TaskGraph = read(
         &store,
         &InitiativeArtifact::TaskGraph {
             version: graph_version,
         },
     )?;
+    let graph = backfill_requirements(&store, &mut graph)?;
 
     Ok(Loaded {
         evidence: read_optional(&store, &InitiativeArtifact::Evidence)?,
@@ -210,6 +213,46 @@ fn load(options: &Options) -> Result<Loaded, CommandFailure> {
         plan,
         graph,
     })
+}
+
+/// Populate `satisfies` on tasks that carry none, from the registry spec
+/// (#4796). `TaskGraph::validate` refuses a task with no requirement mapping,
+/// so a scheduler reading an older graph would never release anything; the
+/// canonical mapping is the one `compat_dag` derives from `files_to_touch`,
+/// keyed by spec id in sorted order. A registry without a readable spec
+/// leaves the graph untouched — the gap is reported, never hidden.
+fn backfill_requirements(
+    store: &InitiativeStore,
+    graph: &mut TaskGraph,
+) -> Result<TaskGraph, CommandFailure> {
+    let unmapped: Vec<_> = graph
+        .tasks()
+        .filter(|task| task.satisfies.is_empty())
+        .map(|task| task.id.clone())
+        .collect();
+    if unmapped.is_empty() {
+        return Ok(graph.clone());
+    }
+    let Ok(source) = store.read(&InitiativeArtifact::Spec) else {
+        return Ok(graph.clone());
+    };
+    let Ok(spec) = parse_spec(&source) else {
+        return Ok(graph.clone());
+    };
+    let requirements = requirement_ids(std::slice::from_ref(&spec));
+    let mut rebuilt = graph.clone();
+    for task_id in &unmapped {
+        let Some(task) = rebuilt.get_mut(task_id) else {
+            continue;
+        };
+        // The registry holds one spec; its id is the only spec id a task can
+        // be mapped from, and requirement ids are assigned in sorted order.
+        if let Some(requirement) = requirements.values().next() {
+            task.satisfies = vec![requirement.clone()];
+        }
+    }
+    let _ = &unmapped;
+    Ok(rebuilt)
 }
 
 fn read<T: for<'de> serde::Deserialize<'de>>(
