@@ -90,6 +90,11 @@ RIPGREP_SHA256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
 # with yq, and the suite reports only `[ "$status" -eq 0 ]' failed.
 YQ_VERSION=4.47.1
 YQ_SHA256=7583d471d9bfe88e32005e9d287952382df0469135f691e044443f610d707f4d
+# The Compose CLI the 22 workspace tests need (#4739). It is the `docker`
+# BINARY, not a container runtime: `compose config` resolves YAML client-side.
+# Digest is the release's own .sha256 for docker-compose-linux-x86_64.
+COMPOSE_VERSION=5.8.1
+COMPOSE_SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
 # bats-core publishes no binary asset and a GitHub source-archive tarball is
 # regenerated on demand, so its sha256 is not a stable pin. The tag's COMMIT
 # is, and it is the stronger one: a moved tag changes it.
@@ -331,6 +336,23 @@ gate_rust_tools() {
     mv -f "$tmp/yq_linux_amd64" "$CI_TOOLS/bin/yq"
 
     echo "-- semgrep: NOT INSTALLED (pinned as a docker image; no docker here)"
+
+    # The Compose CLI for the 22 workspace tests #4739 filed: the `docker`
+    # BINARY resolved.rs shells out to, not a runtime. `compose config` parses
+    # YAML; it never reaches a daemon, so ci.sif's refusal to carry a runtime
+    # is untouched. See docs/runbooks/woodpecker-ci.md.
+    echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
+    curl --fail --location --silent --show-error \
+        "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
+        --output "$tmp/docker-compose"
+    printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
+    install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker"
+    # Fail loudly HERE rather than letting 22 tests fail with
+    # NORMALIZE_COMPOSE_CONFIG_EXEC three gates later.
+    "$CI_TOOLS/bin/docker" compose version >/dev/null 2>&1 || {
+        echo "FATAL: compose CLI will not run; 22 compose tests would fail" >&2
+        exit 1
+    }
 
     echo "-- bats ${BATS_TAG}, ajv-cli ${AJV_CLI_VERSION}, license-checker ${LICENSE_CHECKER_VERSION}"
     # The GitHub job apt-installs bats and npm-installs the other two through

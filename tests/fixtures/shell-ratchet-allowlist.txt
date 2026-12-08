@@ -47,7 +47,7 @@ mutation-adapters/stryker.sh 92
 # at all, so the shell surface it ADDS here is smaller than the shell surface
 # it brings under version control.
 ops/ci/woodpecker-gates.sh 528
-ops/ci/woodpecker-rust-gates.sh 447
+ops/ci/woodpecker-rust-gates.sh 468
 packages/cli/scripts/init.sh 54
 packages/cli/scripts/install.sh 47
 packages/cli/scripts/status.sh 77
