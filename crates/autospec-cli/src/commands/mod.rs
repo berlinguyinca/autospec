@@ -172,6 +172,7 @@ commands! {
     status => "Summarize local AutoSpec state", diagnostic;
     autonomous => "Plan and supervise autonomous conductor runs", direct;
     plan => "Inspect a generated spec package", diagnostic;
+    protocol => "Validate a protocol envelope against the compiled v1 schemas", status_code;
     rag => "Inspect Agentic RAG policy and routing", direct;
     resilience => "Inspect the resilient runtime (checkpoints, work protocol, memory, learning)", direct;
     validate => "Run configured validation gates", diagnostic;
