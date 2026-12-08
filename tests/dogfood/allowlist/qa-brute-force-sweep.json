@@ -322,5 +322,41 @@
     "function": "<file>",
     "rule_id": "STRING_MATCH_DOMAIN_LOGIC",
     "justification": "Test-only module: substring matches assert on wire-fixture parsing, not a domain representation."
+  },
+  {
+    "file": "crates/autospec-cli/src/commands/review_quorum/gate.rs",
+    "function": "<file>",
+    "rule_id": "STRING_MATCH_DOMAIN_LOGIC",
+    "justification": "The quorum gate matches the literal config key \"review_quorum\" and the gh error string \"HTTP 404\" to decide whether a policy key was stated; these are protocol identifiers, not domain representations."
+  },
+  {
+    "file": "crates/autospec-core/src/lint/diff.rs",
+    "function": "parse_unified_diff",
+    "rule_id": "REPEATED_STRUCTURE_AS_CODE",
+    "justification": "A unified-diff parser is line-oriented by construction: every hunk, file and mode prefix is matched with the same shape because the format repeats. Collapsing them would drop hunks."
+  },
+  {
+    "file": "crates/autospec-cli/src/commands/autonomous/executor_bridge/tests/base_merge.rs",
+    "function": "autonomous_executor_bridge_claim_takeover_blocks_admin_merge",
+    "rule_id": "REPEATED_STRUCTURE_AS_CODE",
+    "justification": "Test-only module: the repeated shape is the git/gh stub command vector, where each arm answers a different subcommand the fixture must serve."
+  },
+  {
+    "file": "crates/autospec-cli/tests/convert_closed_eviction.rs",
+    "function": "<file>",
+    "rule_id": "STRING_MATCH_DOMAIN_LOGIC",
+    "justification": "Test-only module: every match is an assertion on fixture stdout (\"START #305\", \"closed=1\"), not domain logic. The assert! macro spans lines, so the single-line owner filter does not see it."
+  },
+  {
+    "file": "crates/autospec-cli/tests/protocol_commands.rs",
+    "function": "<file>",
+    "rule_id": "STRING_MATCH_DOMAIN_LOGIC",
+    "justification": "Test-only module: matches assert on protocol error text (\"conform to the v1 protocol\", \"Schema violations\") that the CLI is required to emit."
+  },
+  {
+    "file": "crates/autospec-cli/tests/review_quorum_command.rs",
+    "function": "<file>",
+    "rule_id": "STRING_MATCH_DOMAIN_LOGIC",
+    "justification": "Test-only module: matches assert on the CLI's own stderr (\"head\", \"skipped\", \"chmod 600\"). The assert! macro spans lines, so the single-line owner filter does not see it."
   }
 ]
