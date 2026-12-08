@@ -8,6 +8,8 @@
 
 use serde_json::json;
 
+use autospec_core::initiative::compat_lease::LeaseView;
+use autospec_core::initiative::compat_lifecycle::task_state_from_work;
 use autospec_core::resilience::context_guardian::{
     evaluate_threshold, may_begin_substantial_phase, ContextGuardianConfig, ContextObservation,
     EstimateSource,
@@ -15,7 +17,7 @@ use autospec_core::resilience::context_guardian::{
 use autospec_core::resilience::learning::{
     is_authoritative, is_unsafe_lesson, promote_verdict, LessonCandidate, LessonKind,
 };
-use autospec_core::resilience::work_protocol::{can_transition, WorkState};
+use autospec_core::resilience::work_protocol::{can_transition, WorkState, WorkStateNonHappy};
 use autospec_core::resilience::EVENTS;
 
 use super::CommandFailure;
@@ -34,6 +36,7 @@ SUBCOMMANDS:
     checkpoint-verdict  Evaluate a context observation against thresholds
     lesson-verdict      Evaluate a lesson candidate's promotion verdict
     transition-check    Check whether a work-state transition is legal
+    state-check         Map a work-protocol state to its canonical TaskState
     doctor              Validate configuration and report availability
 
 OPTIONS (checkpoint-verdict):
@@ -57,6 +60,11 @@ OPTIONS (transition-check):
                         VALIDATED|REVIEWED|MERGED
     --to <STATE>        Same set
     --json              Emit JSON instead of text
+
+OPTIONS (state-check):
+    --state <STATE>     Work-protocol state (required, same set as transition-check)
+    --non-happy <STATE> Non-happy overlay (optional; overrides the happy state)
+    --json              Emit JSON instead of text
 ";
 
 pub fn run(args: &[String]) -> Result<(), CommandFailure> {
@@ -74,6 +82,7 @@ pub fn run(args: &[String]) -> Result<(), CommandFailure> {
         Some("checkpoint-verdict") => checkpoint_verdict(&args[1..]),
         Some("lesson-verdict") => lesson_verdict(&args[1..]),
         Some("transition-check") => transition_check(&args[1..]),
+        Some("state-check") => state_check(&args[1..]),
         Some("doctor") => doctor(),
         Some(other) => Err(CommandFailure::diagnostic(format!(
             "unknown autospec resilience subcommand: {other}"
@@ -246,6 +255,39 @@ fn transition_check(args: &[String]) -> Result<(), CommandFailure> {
     Ok(())
 }
 
+fn state_check(args: &[String]) -> Result<(), CommandFailure> {
+    let state = parse_state(flag_value(args, "state"))
+        .ok_or_else(|| CommandFailure::diagnostic("--state <STATE> is required"))?;
+    let non_happy = match flag_value(args, "non-happy") {
+        Some(v) => Some(parse_non_happy(v).ok_or_else(|| {
+            CommandFailure::diagnostic(format!("unknown --non-happy: {v}"))
+        })?),
+        None => None,
+    };
+    let json = has_flag(args, "json");
+
+    // Wire compat_lifecycle::task_state_from_work into the CLI surface.
+    let task_state = task_state_from_work(state, non_happy);
+
+    if json {
+        println!(
+            "{}",
+            json!({
+                "work_state": state.as_str(),
+                "non_happy": non_happy.map(|nh| format!("{nh:?}")),
+                "task_state": format!("{task_state:?}"),
+            })
+        );
+    } else {
+        println!("work_state: {}", state.as_str());
+        if let Some(nh) = non_happy {
+            println!("non_happy: {nh:?}");
+        }
+        println!("task_state: {task_state:?}");
+    }
+    Ok(())
+}
+
 fn parse_state(value: Option<&str>) -> Option<WorkState> {
     let v = value?.to_uppercase();
     match v.as_str() {
@@ -258,6 +300,21 @@ fn parse_state(value: Option<&str>) -> Option<WorkState> {
         "VALIDATED" => Some(WorkState::Validated),
         "REVIEWED" => Some(WorkState::Reviewed),
         "MERGED" => Some(WorkState::Merged),
+        _ => None,
+    }
+}
+
+fn parse_non_happy(value: &str) -> Option<WorkStateNonHappy> {
+    let v = value.to_uppercase();
+    match v.as_str() {
+        "BLOCKED" => Some(WorkStateNonHappy::Blocked),
+        "FAILED" => Some(WorkStateNonHappy::Failed),
+        "ABANDONED" => Some(WorkStateNonHappy::Abandoned),
+        "RETRYPENDING" => Some(WorkStateNonHappy::RetryPending),
+        "NEEDSHUMAN" => Some(WorkStateNonHappy::NeedsHuman),
+        "SUPERSEDED" => Some(WorkStateNonHappy::Superseded),
+        "CANCELLED" => Some(WorkStateNonHappy::Cancelled),
+        "UNKNOWN" => Some(WorkStateNonHappy::Unknown),
         _ => None,
     }
 }
