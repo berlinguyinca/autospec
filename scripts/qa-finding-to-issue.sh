@@ -56,6 +56,37 @@ FILE=$(echo "$FINDING" | jq -r '.file // ""')
 STATUS=$(echo "$FINDING" | jq -r '.status // "PARTIAL"')
 REMEDIATION=$(echo "$FINDING" | jq -r '.remediation // ""')
 
+# Refuse a finding whose evidence points at a path that is not there.
+#
+# #4727 through #4738 are twelve auto-filed issues whose Evidence line all
+# read `tests/x.spec.ts`, a path this repository does not contain. This script
+# passed `.evidence` straight through to the body, so one bad path in a QA
+# verdict became twelve tickets no implementer could act on: each one's
+# Reproduction section says to re-run the probe, and there was no probe output
+# to re-run. A ticket that cites evidence which cannot be opened is worse than
+# no ticket, because it reads as verified.
+#
+# Only a string that looks like a repository path is resolved: one carrying a
+# `/` or a file extension. A bare token -- the dedup fixture in
+# test_heal_loop.bats uses `"evidence": "e"` -- a URL, an `#issue` reference
+# or a report-section pointer is legitimate evidence this script cannot check,
+# and gating it would silence real findings. An empty evidence field is left
+# to the "_no evidence reference recorded_" branch below: that is a different,
+# already-visible gap.
+if [ -n "$EVIDENCE" ] && [ "${EVIDENCE:0:1}" != "#" ] \
+        && ! printf '%s' "$EVIDENCE" | grep -qE '^[a-z][a-z0-9+.-]*://' \
+        && printf '%s' "$EVIDENCE" | grep -qE '/|\.[A-Za-z0-9]+$'; then
+    # Strip a trailing ":line" or "#section" anchor before resolving.
+    EVIDENCE_PATH="${EVIDENCE%%[:#]*}"
+    if [ -n "$EVIDENCE_PATH" ] \
+            && [ ! -e "$EVIDENCE_PATH" ] \
+            && [ ! -e "${AUTOSPEC_REPO_DIR:-$PWD}/${EVIDENCE_PATH}" ]; then
+        echo "qa-finding-to-issue: refusing to file -- evidence path does not exist: ${EVIDENCE_PATH}" >&2
+        echo "qa-finding-to-issue: the finding cites ${EVIDENCE}, which resolves to nothing; re-run the probe that produced it" >&2
+        exit 2
+    fi
+fi
+
 # Dedup key: (category, file, summary_hash).
 SUMMARY_HASH=$(printf '%s' "$SUMMARY" | shasum -a 256 | awk '{print substr($1,1,12)}')
 DEDUP_KEY="${CATEGORY}|${FILE}|${SUMMARY_HASH}"

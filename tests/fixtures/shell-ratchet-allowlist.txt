@@ -371,7 +371,7 @@ scripts/qa-cluster-dispatch.sh 158
 scripts/qa-deploy-runner.sh 672
 scripts/qa-exhaustiveness-check.sh 346
 scripts/qa-finding-filter.sh 177
-scripts/qa-finding-to-issue.sh 128
+scripts/qa-finding-to-issue.sh 158
 scripts/qa-heal-loop.sh 381
 scripts/qa-incident-check.sh 244
 scripts/qa-phase4.sh 142
@@ -1206,6 +1206,7 @@ tests/prompt-context-flat-install.bats 74
 tests/qa/test_brute_force_sweep.bats 341
 tests/qa/test_exhaustiveness.bats 212
 tests/qa/test_finding_filter.bats 138
+tests/qa/test_finding_to_issue.bats 109
 tests/qa/test_heal_loop.bats 143
 tests/qa/test_incident_check.bats 237
 tests/qa/test_qa_bug_class_sweep.bats 137
