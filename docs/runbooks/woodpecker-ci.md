@@ -112,6 +112,9 @@ as a child process. **A step therefore sees the image, not the node**:
 - **Not** present: `gh`, `python3.12`.
 - No docker, no `sudo`, no `apt`. Anything a step needs is either in the image
   already or installed by the step into a temp dir (a venv is fine).
+- No docker **daemon**, and none is ever needed here. The compose normalizer
+  only runs `compose config`, a client-side resolver; see
+  [The compose CLI is a resolver](#the-compose-cli-is-a-resolver-4739).
 - One container per *workflow*, not per step: all steps share a workspace.
 
 `image:` in `.woodpecker.yml` is a **host executable**, not a container image —
@@ -150,12 +153,46 @@ or the two CIs test different software while both report green.
 | `ripgrep` | `sudo apt-get install ripgrep` | sha256-pinned tarball |
 | `yq` | preinstalled on the runner | sha256-pinned tarball |
 | `bats` | `sudo apt-get install bats` | cloned at its tag, verified by commit |
+| `docker compose` CLI | preinstalled on the runner | sha256-pinned standalone binary |
 | `ajv`, `license-checker` | npm, via `dev-bootstrap.sh` | npm, version-pinned |
 | `pytest`, `pyyaml` | `sudo apt-get install python3-…` | already in the image |
 
 `bats-core` publishes no binary asset, and a GitHub source-archive tarball is
 regenerated on demand so its sha256 is not a stable pin. The tag's commit is,
 and it is the stronger pin: a moved tag changes it and the gate stops.
+
+### The compose CLI is a resolver, not a runtime (#4739)
+
+#4739 filed 22 workspace tests as needing "a container runtime the CI image
+does not have", and that framing sent the search towards rootless podman.
+The tests never needed a runtime.
+
+`autospec-core`'s compose normalizer shells out to `docker` in exactly one
+place, `runtime_env/compose_normalize/resolved.rs`, and the only subcommand it
+runs is `compose config`. That subcommand reads the Compose YAML, merges it,
+and prints the resolved model. It is a client-side operation: it contacts no
+daemon and pulls no image.
+
+Measured rather than assumed -- with `DOCKER_HOST` pointed at an endpoint
+nothing listens on:
+
+```
+$ DOCKER_HOST=tcp://127.0.0.1:1 docker compose -f compose.yaml config --format json
+{"name": ..., "services": {"web": ...}}   # exit 0, daemon untouched
+```
+
+So the requirement is the `docker` **binary**, and the standalone Compose
+plugin is one statically-linked file that publishes a sha256 beside every
+asset. Installing it makes all 22 tests pass while starting no container, so
+`ci.def`'s refusal to carry a container runtime inside an unprivileged
+Apptainer container is neither worked around nor weakened -- there is nothing
+in this change for that refusal to object to.
+
+The gate verifies the digest and then runs `docker compose version` before
+any test does. A missing or corrupt binary then fails `rust-tools` with its own
+message instead of failing 22 tests three gates later with
+`NORMALIZE_COMPOSE_CONFIG_EXEC`, which is how #4739 came to be misattributed in
+the first place.
 
 `scripts/dev-bootstrap.sh` still runs, after those installs rather than
 instead of them. It prefers `apt` whenever `apt-get` exists — which it does in
