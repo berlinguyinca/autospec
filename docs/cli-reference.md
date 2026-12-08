@@ -31,6 +31,7 @@ scripts remain operational surfaces while V62+ commands mature.
 | `autospec status --json` | yes | persisted local spec-lifecycle counts |
 | `autospec status [--json] [--limit <n>]` | yes | persisted local spec-lifecycle counts; `--limit n` caps list lines in the text rendering and ends with a `… K more lines (T total)` notice on stdout when the list was truncated |
 | `autospec plan [--input <package-dir>] [--json]` | yes | read-only inspection of generated spec metadata |
+| `autospec protocol check <envelope.json>` | no | validates a protocol envelope against the compiled v1 schemas in `schemas/`: exit `0` when the message conforms, exit `2` with the violated pointers when it does not (#4795) |
 | `autospec initiative init --id INIT-YYYY-NNNN --slug <slug> [--spec <path>] [--root <dir>]` | yes | creates the Initiative artifact registry and its first audit event; refuses an existing Initiative |
 | `autospec initiative validate --id INIT-YYYY-NNNN [--json]` | yes | checks the Definition, workspace, plan, and task DAG against each other; exits `1` when the Initiative is not executable |
 | `autospec initiative ready --id INIT-YYYY-NNNN [--now <unix>] [--json]` | yes | read-only scheduler pass; lists releasable tasks and the first reason each blocked task is held |
