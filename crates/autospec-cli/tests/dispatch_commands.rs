@@ -1245,3 +1245,89 @@ fn queue_gap_says_loudly_when_no_component_was_declared() {
         stdout(&output)
     );
 }
+
+// ── #4794: AGENT-NEVER-STARTED evidence on the dispatch path ──────────────
+
+#[test]
+fn guard_archives_a_run_whose_agent_never_started() {
+    // status=VERIFIED with agent_rc=0 and session_recorded=false: the runner
+    // exited 0 but the agent never started, so the "patch" is unconvertible
+    // and the guard archives it instead of holding the slot forever.
+    let harness = Harness::new("autospec-dispatch-guard-archive-never-started");
+    let out = guard_out_dir(&harness);
+    let issue_dir = out.join("issue-5681");
+    std::fs::create_dir_all(&issue_dir).expect("issue dir");
+    let patch = issue_dir.join("changes.patch");
+    std::fs::write(&patch, "diff\n").expect("patch written");
+    std::fs::write(
+        issue_dir.join("status.txt"),
+        "status=VERIFIED\nagent_rc=0\nsession_recorded=false\n",
+    )
+    .expect("status.txt");
+
+    let output = harness.dispatch(&[
+        "guard",
+        "--issue",
+        "5681",
+        "--out-dir",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{} {}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let report = stdout(&output);
+    assert!(
+        report.contains("archiving failed run (status: AGENT-NEVER-STARTED)"),
+        "{report}"
+    );
+    assert!(
+        !issue_dir.exists(),
+        "archived issue dir must no longer exist"
+    );
+    let archive = out.join("archive");
+    let entries: Vec<_> = std::fs::read_dir(&archive)
+        .expect("archive readable")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(entries.len(), 1, "one archive entry");
+}
+
+#[test]
+fn guard_leaves_a_legacy_record_without_the_evidence_keys_unchanged() {
+    // A status.txt with no session_recorded/assistant_turns classifies
+    // exactly as before (#4794 AC 2): a healthy label stays convertible and
+    // the patch survives.
+    let harness = Harness::new("autospec-dispatch-guard-legacy-record");
+    let out = guard_out_dir(&harness);
+    let issue_dir = out.join("issue-5682");
+    std::fs::create_dir_all(&issue_dir).expect("issue dir");
+    let patch = issue_dir.join("changes.patch");
+    std::fs::write(&patch, "diff\n").expect("patch written");
+    std::fs::write(
+        issue_dir.join("status.txt"),
+        "status=VERIFIED\nagent_rc=0\n",
+    )
+    .expect("status.txt");
+
+    let output = harness.dispatch(&[
+        "guard",
+        "--issue",
+        "5682",
+        "--out-dir",
+        &out.display().to_string(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{} {}",
+        stdout(&output),
+        stderr(&output)
+    );
+    let report = stdout(&output);
+    assert!(report.contains("DISPATCH issue 5682 HELD"), "{report}");
+    assert!(patch.exists(), "convertible patch must not be archived");
+}

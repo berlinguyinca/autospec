@@ -571,3 +571,86 @@ fn a_kill_still_outranks_a_short_run() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------
+// An agent that never started is a failed run on the dispatch path (#4794).
+// ---------------------------------------------------------------------------
+
+/// A record that carries the never-started evidence keys (#4745).
+fn session_evidence(
+    status: Option<&str>,
+    session_recorded: Option<bool>,
+    assistant_turns: Option<u32>,
+) -> AgentReport {
+    AgentReport {
+        status: status.map(String::from),
+        agent_rc: Some(0),
+        session_recorded,
+        assistant_turns,
+        ..AgentReport::default()
+    }
+}
+
+#[test]
+fn an_agent_that_never_started_is_a_failed_run_under_a_healthy_label() {
+    // Exit 0 with no session record is not proof the agent ran: classifying
+    // it as convertible left the guard holding an artifact the conversion
+    // pass refuses, and charged the issue an attempt for work nobody did
+    // (#4794, same rule as status_triage rule 1c).
+    assert_eq!(
+        classify_report(&session_evidence(Some("VERIFIED"), Some(false), None)),
+        ArtifactOutcome::FailedRun {
+            status: "AGENT-NEVER-STARTED".to_string()
+        }
+    );
+    // Zero completed assistant turns says the same thing.
+    assert_eq!(
+        classify_report(&session_evidence(None, None, Some(0))),
+        ArtifactOutcome::FailedRun {
+            status: "AGENT-NEVER-STARTED".to_string()
+        }
+    );
+    // Even a label that already names a failed run keeps its own name: an
+    // assertion by the runner outranks the inference, exactly as triage
+    // orders them.
+    assert_eq!(
+        classify_report(&session_evidence(Some("BUILD-FAIL"), Some(false), None)),
+        ArtifactOutcome::FailedRun {
+            status: "BUILD-FAIL".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_record_without_the_evidence_keys_classifies_exactly_as_before() {
+    // Legacy records carry neither key: they are never reclassified (#4794
+    // AC 2, mirroring never_started's contract).
+    for status in [None, Some("VERIFIED"), Some("NO-OUTPUT")] {
+        let report = record(status, Some(0), None);
+        assert_eq!(
+            classify_report(&report),
+            classify_artifact_outcome(report.status.as_deref()),
+            "{status:?} changed classification"
+        );
+    }
+    // A real session with real turns is a real run.
+    assert_eq!(
+        classify_report(&session_evidence(Some("VERIFIED"), Some(true), Some(12))),
+        ArtifactOutcome::Convertible {
+            status: "VERIFIED".to_string()
+        }
+    );
+    // A nonzero exit is a different failure with its own status, never this
+    // one: never_started fires only on agent_rc == 0.
+    let nonzero = AgentReport {
+        agent_rc: Some(1),
+        session_recorded: Some(false),
+        ..AgentReport::default()
+    };
+    assert_eq!(
+        classify_report(&nonzero),
+        ArtifactOutcome::Unrecorded {
+            detail: "no terminal status recorded next to the patch".to_string()
+        }
+    );
+}
