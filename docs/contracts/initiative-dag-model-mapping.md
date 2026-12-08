@@ -94,7 +94,7 @@ protocol) and maps to nothing.
 
 The reverse is never further along than the source, and the forward map is stable under it. Two happy states are
 lossy because their `TaskState` is shared: `Claimed` returns as `Delivered`, and `Reviewed` returns as `Validated`.
-Seven of the nine happy states return exactly as they went in.
+Seven of the nine happy states return exactly as they went in; `Claimed` and `Reviewed` do not round-trip exactly.
 
 ## Not adapted
 
