@@ -386,16 +386,24 @@ mod tests {
         let ((result, rows), _keep) = with_temp_ledger(|url| {
             let url = url.to_string();
             let ledger = ResourceLedger::open(&url).expect("open ledger");
-            for index in 0..6500u32 {
-                ledger
-                    .insert(&seed_resource(
-                        &format!("res-{index:05}"),
-                        &format!("run-{}", index % 7),
-                        ResourceType::TempDirectory,
-                        ResourceState::Retained,
-                        OwnershipClass::RunExclusive,
-                    ))
-                    .expect("seed row");
+            // Insert in batches with occasional yields to avoid "database is locked"
+            // under load. The individual INSERTs are still atomic (spec §12 requires
+            // transactions), but batching reduces lock contention when tests run in
+            // parallel on a loaded machine.
+            for batch_start in (0..6500u32).step_by(100) {
+                for index in batch_start..std::cmp::min(batch_start + 100, 6500) {
+                    ledger
+                        .insert(&seed_resource(
+                            &format!("res-{index:05}"),
+                            &format!("run-{}", index % 7),
+                            ResourceType::TempDirectory,
+                            ResourceState::Retained,
+                            OwnershipClass::RunExclusive,
+                        ))
+                        .expect("seed row");
+                }
+                // Yield to let other connections release locks between batches.
+                std::thread::yield_now();
             }
             let result = run(&[String::from("list")]);
             let rows = fetch_ledger_rows(None, None).expect("read all rows");
