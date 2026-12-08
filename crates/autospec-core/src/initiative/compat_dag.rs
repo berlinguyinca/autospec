@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::collision::AffectedSurface;
 use super::dag::{GraphViolation, TaskGraph};
-use super::ids::{GraphId, PlanId, TaskId};
+use super::ids::{GraphId, PlanId, RequirementId, TaskId};
 use super::repository::RepositoryId;
 use super::task::Task;
 use crate::graph::issue_dag::IssueGraph;
@@ -176,6 +176,65 @@ pub fn task_graph_from_specs(
         })
         .collect();
     build(nodes, &repository, plan)
+}
+
+/// The canonical graph for a list of specs, one task per requirement.
+///
+/// Like [`task_graph_from_specs`], but each task also `satisfies` one
+/// requirement: spec ids and requirement ids are both assigned in the same
+/// sorted order, so the nth spec gets `REQ-000n`. A planned Initiative needs
+/// this — `TaskGraph::validate` refuses a task with no requirement mapping,
+/// and a scheduler never releases work that maps to nothing.
+pub fn task_graph_from_specs_with_requirements(
+    specs: &[SpecMetadata],
+    repository: RepositoryId,
+    plan: PlanId,
+) -> Result<TaskGraph, GraphViolation> {
+    let requirements = requirement_ids(specs);
+    let sorted: BTreeSet<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
+    let task_ids = task_ids(sorted.iter().copied());
+    let nodes: Vec<Node> = specs
+        .iter()
+        .map(|spec| Node {
+            id: spec.id.as_str().to_string(),
+            title: spec.title.clone(),
+            affects: spec
+                .files_to_touch
+                .iter()
+                .map(|path| AffectedSurface {
+                    path: surface_path(path),
+                    symbols: Vec::new(),
+                })
+                .collect(),
+            depends_on: spec.dependencies.clone(),
+        })
+        .collect();
+    let mut graph = build(nodes, &repository, plan)?;
+    // Task ids and requirement ids share the sorted spec-id order: the task
+    // for the nth sorted spec satisfies REQ-000n.
+    for (position, spec_id) in sorted.iter().enumerate() {
+        let task_id = task_ids[*spec_id].clone();
+        let requirement = requirements[*spec_id].clone();
+        if let Some(task) = graph.get_mut(&task_id) {
+            let _ = position;
+            task.satisfies = vec![requirement];
+        }
+    }
+    graph.topological_order()?;
+    Ok(graph)
+}
+
+/// Deterministic requirement ids for the specs in sorted order.
+pub fn requirement_ids(specs: &[SpecMetadata]) -> BTreeMap<String, RequirementId> {
+    let sorted: BTreeSet<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
+    sorted
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let sequence = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            (id.to_string(), RequirementId::from_sequence(sequence, 4))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -372,5 +431,55 @@ mod tests {
         ];
         let error = task_graph_from_specs(&specs, repository(), plan()).expect_err("cycle");
         assert!(matches!(error, GraphViolation::Cycle { .. }), "{error:?}");
+    }
+}
+
+#[cfg(test)]
+mod requirements_tests {
+    use super::*;
+
+    fn spec(id: &str, title: &str, dependencies: &[&str], files: &[&str]) -> SpecMetadata {
+        SpecMetadata {
+            id: crate::spec::SpecId::new(id).expect("valid spec id"),
+            title: title.to_string(),
+            version: crate::spec::SpecVersion::new("V1").expect("valid version"),
+            status: crate::spec::SpecStatus::Ready,
+            objective: String::new(),
+            dependencies: dependencies.iter().map(|d| (*d).to_string()).collect(),
+            acceptance_criteria: Vec::new(),
+            validation_command: String::new(),
+            blocking_gates: Vec::new(),
+            files_to_touch: files.iter().map(|f| (*f).to_string()).collect(),
+            run_budget: String::new(),
+        }
+    }
+
+    #[test]
+    fn every_task_satisfies_one_requirement_in_sorted_order() {
+        let specs = vec![
+            spec("v1-base", "Base Spec", &[], &["crates/a/"]),
+            spec("v2-mid", "Mid Spec", &["v1-base"], &["crates/b.rs"]),
+        ];
+        let graph = task_graph_from_specs_with_requirements(
+            &specs,
+            RepositoryId::parse("github.com/InferWeave/autospec").expect("repo"),
+            PlanId::from_sequence(1, 4),
+        )
+        .expect("acyclic");
+        let requirements = requirement_ids(&specs);
+        for task in graph.tasks() {
+            let spec_id = specs
+                .iter()
+                .find(|spec| spec.title == task.summary)
+                .expect("task summary is its spec title")
+                .id
+                .as_str()
+                .to_string();
+            let expected = requirements[&spec_id].clone();
+            assert_eq!(task.satisfies, vec![expected], "{}", task.summary);
+        }
+        // The graph validates against an empty definition/workspace only for
+        // mapping: every non-meta task must map to a requirement.
+        assert_eq!(graph.mapped_requirements().len(), 2);
     }
 }
