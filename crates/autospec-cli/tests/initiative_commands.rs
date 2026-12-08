@@ -656,7 +656,7 @@ fn collision_fixture(name: &str) -> Fixture {
             autospec_core::spec::parse_spec(&source).expect("parses")
         })
         .collect::<Vec<_>>();
-    let graph = autospec_core::initiative::compat_dag::task_graph_from_specs_with_requirements(
+    let graph = autospec_core::initiative::compat_dag::task_graph_from_specs(
         &specs,
         repository("github.com/InferWeave/autospec"),
         plan_id(),
@@ -664,6 +664,17 @@ fn collision_fixture(name: &str) -> Fixture {
     .expect("acyclic spec list");
     let workspace = workspace();
     fixture.seed(&workspace, &graph);
+    // Write the registry spec so the CLI's load path can derive the canonical
+    // requirement mapping through compat_dag, the way a real registry does.
+    let registry_spec = |source: &str| {
+        fs::read_to_string(fixture.root.join("specs").join(source)).expect("spec source")
+    };
+    let combined = format!(
+        "{}\n{}",
+        registry_spec("first/spec.md"),
+        registry_spec("second/spec.md")
+    );
+    fs::write(fixture.store().path(&InitiativeArtifact::Spec), combined).expect("registry spec");
     fixture
 }
 
