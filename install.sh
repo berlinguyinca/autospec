@@ -72,10 +72,7 @@ required_system_tools() {
 AUTOSPEC_EFFECTIVE_REQUIRED_SYSTEM_TOOLS="$(required_system_tools)"
 readonly AUTOSPEC_EFFECTIVE_REQUIRED_SYSTEM_TOOLS
 AUTOSPEC_HARNESS_TOOLS="${AUTOSPEC_HARNESS_TOOLS:-codex claude opencode}"
-AUTOSPEC_SYSTEM_TOOLS="${AUTOSPEC_SYSTEM_TOOLS:-yq node npm bun bats omx omc oh-my-opencode mempalace ajv}"
-OH_MY_CODEX_PACKAGE="${OH_MY_CODEX_PACKAGE:-oh-my-codex}"
-OH_MY_OPENCODE_PACKAGE="${OH_MY_OPENCODE_PACKAGE:-oh-my-opencode}"
-OH_MY_CLAUDE_PACKAGE="${OH_MY_CLAUDE_PACKAGE:-oh-my-claude-sisyphus}"
+AUTOSPEC_SYSTEM_TOOLS="${AUTOSPEC_SYSTEM_TOOLS:-yq node npm bun bats mempalace ajv}"
 ENSURE_TOOL_SCRIPT="$REPO_ROOT/skills/autospec-shared/scripts/ensure-tool.sh"
 CODEX_SANDBOX_HELPER="$REPO_ROOT/scripts/ensure-codex-sandbox.sh"
 DEPENDENCIES_PRESENT=""
@@ -210,11 +207,74 @@ verify_managed_project_command_surface() {
 
 write_agent_env_wrapper() {
     target="$1"
-    {
-        printf '%s\n' '#!/usr/bin/env bash'
-        printf '%s\n' 'set -eu'
-        printf '%s\n' 'exec "${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}" runtime env "$@"'
-    } > "$target"
+    # Quoted heredoc: the wrapper text is written verbatim. It stays bash 3.2 compatible
+    # and stays shell on purpose -- it must run when the Rust binary cannot.
+    cat > "$target" <<'WRAPPER'
+#!/usr/bin/env bash
+set -u
+name="${0##*/}"
+bin="${AUTOSPEC_BIN:-$HOME/.autospec/bin/autospec}"
+problem=""
+if [ ! -e "$bin" ]; then
+    problem="binary is missing"
+elif [ -d "$bin" ] || [ ! -x "$bin" ]; then
+    problem="binary is not executable (check its path and permissions)"
+else
+    smoke_err=$("$bin" project --help 2>&1 >/dev/null </dev/null)
+    smoke_rc=$?
+    if [ "$smoke_rc" -ne 0 ]; then
+        header=$(od -An -tx1 -N4 "$bin" 2>/dev/null | tr -d ' \n')
+        if [ -z "$header" ] || [ "$header" = 00000000 ]; then
+            problem="binary is corrupt (not an executable file)"
+        else
+            problem="binary fails to execute (exit $smoke_rc): $(printf '%s\n' "$smoke_err" | head -n 1)"
+        fi
+    fi
+fi
+if [ -z "$problem" ]; then
+    exec "$bin" runtime env "$@"
+fi
+state_root="${AUTOSPEC_STATE_ROOT:-$HOME/.autospec}"
+runtime_root="${AUTOSPEC_RUNTIME_ROOT:-$state_root/runtime-generations}"
+{
+    printf '%s: cannot start the autospec runtime.\n' "$name"
+    printf '  binary:  %s\n' "$bin"
+    printf '  problem: %s\n' "$problem"
+    printf '  fix:     rerun the autospec installer (install.sh): it moves a corrupt generation aside\n'
+    printf '           and rebuilds. Or roll back: ln -sfn <good-digest> %s/current\n' "$runtime_root"
+    printf '           (generations are read-only; to delete one by hand: chmod -R u+w <dir> && rm -rf <dir>).\n'
+    printf '  bypass:  AUTOSPEC_ENV_FALLBACK=1 or AUTOSPEC_ENV_DISABLE=1 runs the command without autospec.\n'
+} >&2
+cmd_start=0
+if [ "${1:-}" = session ]; then
+    i=0
+    for arg in "$@"; do
+        i=$((i + 1))
+        if [ "$arg" = "--" ]; then cmd_start=$((i + 1)); break; fi
+    done
+fi
+if [ "$cmd_start" -eq 0 ] || [ "$cmd_start" -gt "$#" ]; then
+    exit 1
+fi
+shift $((cmd_start - 1))
+if [ "${AUTOSPEC_ENV_FALLBACK:-}" = 1 ] || [ "${AUTOSPEC_ENV_DISABLE:-}" = 1 ]; then
+    printf '%s: AUTOSPEC_ENV_FALLBACK/AUTOSPEC_ENV_DISABLE set; running %s without autospec.\n' "$name" "$1" >&2
+    exec "$@"
+fi
+if [ -t 0 ] && [ -t 2 ]; then
+    printf 'Run %s without autospec? [y/N] ' "$1" >&2
+    answer=""
+    if ! read -r -t "${AUTOSPEC_ENV_PROMPT_TIMEOUT:-120}" answer; then
+        answer=""
+        printf '\n%s: prompt timed out; not running %s.\n' "$name" "$1" >&2
+    fi
+    case "$answer" in
+        y|Y|yes|YES|Yes) exec "$@" ;;
+        *) exit 1 ;;
+    esac
+fi
+exit 1
+WRAPPER
     chmod +x "$target"
 }
 
@@ -341,23 +401,23 @@ write_scanner_shim() {
         printf '%s\n' '# autospec premerge-gate scanner shim (installed by install.sh).'
         printf '%s\n' '# The gate (autonomous-premerge-gate.sh) resolves this scanner with'
         printf '%s\n' '# `command -v`; the real scanner is a harness skill, not a PATH command, so'
-        printf '%s\n' '# this shim runs it headlessly via omx (parity with the drain wrapper) and'
+        printf '%s\n' '# this shim runs it headlessly via codex exec (parity with the drain wrapper) and'
         printf '%s\n' '# streams findings to stdout. It deliberately does NOT set'
         printf '%s\n' '# AUTOSPEC_*_PRESENT_OVERRIDE, which would fake presence and skip the scan.'
         printf '%s\n' 'set -eu'
         printf '%s\n' 'REPO_DIR="${AUTOSPEC_REPO_DIR:-$PWD}"'
-        printf '%s\n' 'if ! command -v omx >/dev/null 2>&1; then'
-        printf '    echo "%s: omx not found on PATH; cannot invoke the %s skill" >&2\n' "$skill" "$skill"
+        printf '%s\n' 'if ! command -v codex >/dev/null 2>&1; then'
+        printf '    echo "%s: codex not found on PATH; cannot invoke the %s skill" >&2\n' "$skill" "$skill"
         printf '%s\n' '    exit 2'
         printf '%s\n' 'fi'
-        # omx exec wraps `codex exec [OPTIONS] [PROMPT]`: fold any gate args (e.g.
+        # `codex exec [OPTIONS] [PROMPT]`: fold any gate args (e.g.
         # --branch <b>) INTO the single prompt so codex does not reject them as
         # unknown options (which would silently empty the scan).
         printf "PROMPT='\$%s'\n" "$skill"
         printf '%s\n' 'if [ "$#" -gt 0 ]; then'
         printf '%s\n' '    PROMPT="$PROMPT $*"'
         printf '%s\n' 'fi'
-        printf '%s\n' 'exec omx exec --cd "$REPO_DIR" --dangerously-bypass-approvals-and-sandbox "$PROMPT"'
+        printf '%s\n' 'exec codex exec --cd "$REPO_DIR" --dangerously-bypass-approvals-and-sandbox "$PROMPT"'
     } > "$target"
     chmod +x "$target"
 }
@@ -659,38 +719,6 @@ print_dependency_summary() {
     fi
 }
 
-install_npm_ecosystem_package() {
-    label="$1"
-    package_name="$2"
-    command_name="$3"
-    skip_var="$4"
-
-    eval "skip_val=\${${skip_var}:-0}"
-    if [ "$skip_val" = "1" ]; then
-        info "$label: skipped by $skip_var=1"
-        return 0
-    fi
-
-    if [ "$DRY_RUN" -eq 1 ]; then
-        info "[dry-run] $label: would npm install -g $package_name when $command_name is missing or --update is set"
-        return 0
-    fi
-
-    if command_present "$command_name" && [ "$UPDATE" -eq 0 ]; then
-        info "$label: $command_name present ($(command -v "$command_name"))"
-        return 0
-    fi
-
-    if ! command_present npm; then
-        warn "$label: npm not found; install Node.js/npm or rerun after ensure_system_tools succeeds"
-        return 0
-    fi
-
-    npm install -g "$package_name" >/dev/null 2>&1 \
-        && info "$label: installed/updated $package_name" \
-        || warn "$label: npm install -g $package_name failed; continuing"
-}
-
 bootstrap_superpowers_codex_link() {
     src="$SUPERPOWERS_REPO_DIR/skills"
     target="$SUPERPOWERS_CODEX_SKILLS_DIR/superpowers"
@@ -787,35 +815,6 @@ bootstrap_superpowers() {
     bootstrap_superpowers_opencode_plugin
 }
 
-run_peer_setup_commands() {
-    if [ "$DRY_RUN" -eq 1 ]; then
-        info "[dry-run] bootstrap_oh_my_codex: would run omx setup --scope user --skill-target codex-home"
-        info "[dry-run] bootstrap_oh_my_opencode: would initialize oh-my-opencode only when config is missing"
-        info "[dry-run] bootstrap_oh_my_claude: would run omc setup --quiet"
-        return 0
-    fi
-
-    if command_present omx; then
-        omx setup --scope user --skill-target codex-home >/dev/null 2>&1 \
-            && info "bootstrap_oh_my_codex: refreshed OMX setup" \
-            || warn "bootstrap_oh_my_codex: omx setup failed; continuing"
-    fi
-    if command_present oh-my-opencode; then
-        if [ -f "$OPENCODE_CONFIG_ROOT/oh-my-openagent.json" ]; then
-            info "bootstrap_oh_my_opencode: existing config left untouched"
-        else
-            oh-my-opencode install --no-tui --claude=no --openai=no --gemini=no --copilot=no --skip-auth >/dev/null 2>&1 \
-                && info "bootstrap_oh_my_opencode: initialized OpenCode setup" \
-                || warn "bootstrap_oh_my_opencode: non-interactive setup failed; package install still completed"
-        fi
-    fi
-    if command_present omc; then
-        omc setup --quiet >/dev/null 2>&1 \
-            && info "bootstrap_oh_my_claude: refreshed OMC setup" \
-            || warn "bootstrap_oh_my_claude: omc setup failed; continuing"
-    fi
-}
-
 bootstrap_peer_ecosystems() {
     if [ "${AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP:-0}" = "1" ]; then
         info "bootstrap_peer_ecosystems: skipped by AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1"
@@ -823,10 +822,6 @@ bootstrap_peer_ecosystems() {
     fi
 
     bootstrap_superpowers
-    install_npm_ecosystem_package "bootstrap_oh_my_codex" "$OH_MY_CODEX_PACKAGE" "omx" "AUTOSPEC_SKIP_OH_MY_CODEX"
-    install_npm_ecosystem_package "bootstrap_oh_my_opencode" "$OH_MY_OPENCODE_PACKAGE" "oh-my-opencode" "AUTOSPEC_SKIP_OH_MY_OPENCODE"
-    install_npm_ecosystem_package "bootstrap_oh_my_claude" "$OH_MY_CLAUDE_PACKAGE" "omc" "AUTOSPEC_SKIP_OH_MY_CLAUDE"
-    run_peer_setup_commands
 }
 
 bootstrap_turbo() {
@@ -1849,9 +1844,8 @@ print_dependency_summary
 info ""
 info "Suite install summary: $succeeded/$total pairs OK ($failures failed)"
 
-if [ "$failures" -gt 0 ]; then
-    exit 1
-fi
+command -v autospec >/dev/null 2>&1 && { autospec review-quorum config-check >&2 || true; } # LOUD warning when no review_quorum policy is stated
+[ "$failures" -eq 0 ] || exit 1
 if [ "$DISABLE_AUTO_ROLLOVER" -eq 1 ]; then
     remove_rollover_block
     exit 0

@@ -133,7 +133,7 @@ probe_mock_policy() {
         "Mock framework $framework targets forbidden service $target in a $class test; action: $kind." \
         "mock-policy:$rel:$line"
     done
-  done < <(find "$REPO" \( -path '*/.git' -o -path '*/node_modules' \) -prune -o -type f \( -path '*/tests/*' -o -path '*/test/*' \) -print)
+  done < <(source_scan_find -type f \( -path '*/tests/*' -o -path '*/test/*' \) -print)
 }
 
 # Rust numeric invariant probe. It is opt-in: a repository must explicitly
@@ -985,7 +985,12 @@ write_runtime_json() {
   done
 }
 
+SCAN_EXCLUDE_RE='(^|/)(\.git|node_modules|\.autospec|\.claude|target|vendor|\.angular|\.next)/|^(dist|build|coverage|out|public/build)/'
 source_scan_find() {
+  # At a work-tree root with >=1 tracked file, scan only tracked non-generated files (else the walk below).
+  [ "$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null | { read -r t && cd "$t" && pwd -P; })" = "$(cd "$REPO" && pwd -P)" ] &&
+    git -C "$REPO" ls-files -z | head -c1 | grep -q . && { git -C "$REPO" ls-files -z | grep -zEv "$SCAN_EXCLUDE_RE" |
+    xargs -0 -r -n 500 bash -c 'r=$1 n=$2; shift 2; p=("${@:1:n}"); shift "$n"; q=(); for f; do q+=("$r/$f"); done; find "${q[@]}" -maxdepth 0 "${p[@]}"' _ "$REPO" "$#" "$@" 2>/dev/null || true; return 0; }
   # -name prunes at any depth (per-crate target/, .claude worktrees are repo copies);
   # -path stays root-anchored for names real source also uses, e.g. src/build/.
   find "$REPO" \( -name .git -o -name node_modules -o -name .autospec -o -name .claude -o -name target \
@@ -993,16 +998,11 @@ source_scan_find() {
     -o -path "$REPO/coverage" -o -path "$REPO/out" -o -path "$REPO/public/build" \) -prune -o "$@"
 }
 
-scan_text_files() {
-  source_scan_find \
-    -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.html' -o -name '*.vue' -o -name '*.svelte' -o -name '*.py' -o -name '*.sh' \) \
-    -print
-}
+TEXT_EXT_PRED=(\( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.html' -o -name '*.vue' -o -name '*.svelte' -o -name '*.py' -o -name '*.sh' \))
+scan_text_files() { source_scan_find -type f "${TEXT_EXT_PRED[@]}" -print; }
 
 scan_text_file_metrics() {
-  source_scan_find \
-    -type f \( -name '*.js' -o -name '*.jsx' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.html' -o -name '*.vue' -o -name '*.svelte' -o -name '*.py' -o -name '*.sh' \) \
-    -exec awk '
+  source_scan_find -type f "${TEXT_EXT_PRED[@]}" -exec awk '
       function emit_summary() {
         if (current != "") {
           print "summary\t" current "\t" (lines + 0) "\t" (focus_count + 0) "\t" (focus_line + 0) "\t" (any_count + 0) "\t" (any_line + 0) "\t" (debug_count + 0) "\t" (debug_line + 0) "\t" (eslint_count + 0) "\t" (eslint_line + 0) "\t" (ts_ignore_count + 0) "\t" (ts_ignore_line + 0)
@@ -1254,7 +1254,7 @@ else
 fi
 
 # Probe: route coverage.
-route_files="$(find "$REPO" \( -path "$REPO/.git" -o -path "$REPO/node_modules" \) -prune -o -type f \( -iname '*route*' -o -iname '*router*' \) -print)"
+route_files="$(source_scan_find -type f \( -iname '*route*' -o -iname '*router*' \) -print)"
 if [ -n "$route_files" ]; then
   while IFS= read -r route_file; do
     [ -n "$route_file" ] || continue
@@ -1276,7 +1276,7 @@ EOF
 fi
 
 # Probe: design/template guards.
-template_count="$(find "$REPO" \( -path "$REPO/.git" -o -path "$REPO/node_modules" \) -prune -o -type f \( -name '*.html' -o -name '*.vue' -o -name '*.svelte' \) -print | wc -l | tr -d ' ')"
+template_count="$(source_scan_find -type f \( -name '*.html' -o -name '*.vue' -o -name '*.svelte' \) -print | wc -l | tr -d ' ')"
 if [ "$template_count" -gt 0 ] && [ ! -d "$REPO/tests" ]; then
   add_finding "design-template-guards" "autospec-process-gap" "medium" "." 0 \
     "templates exist without a tests directory" \

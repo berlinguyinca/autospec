@@ -25,14 +25,12 @@ else
     DRAIN_POLL_SECS="${AUTOSPEC_AUTONOMOUS_DRAIN_POLL_SECS:-15}"
 fi
 
-# Autonomous workers must recover abandoned edit leases promptly. Interactive
-# editors retain the conservative claim-guard default; the perpetual conductor
-# can safely use a shorter bounded lease because its worker heartbeat refreshes
-# active claims and the watchdog handles genuinely live conflicts.
+# Autonomous workers recover abandoned edit leases promptly: the conductor can use a shorter
+# bounded lease because its worker heartbeat refreshes active claims.
 export AUTOSPEC_CLAIM_TTL_SECONDS="${AUTOSPEC_CLAIM_TTL_SECONDS:-600}"
 
-if ! command -v omx >/dev/null 2>&1; then
-    printf 'autospec-autonomous-run-drain: omx not found on PATH\n' >&2
+if ! command -v codex >/dev/null 2>&1; then
+    printf 'autospec-autonomous-run-drain: codex not found on PATH\n' >&2
     exit 127
 fi
 
@@ -107,7 +105,7 @@ progress_signature() {
     done
 }
 
-# The omx child is launched in its own session (see below), so its pid is also
+# The codex child is launched in its own session (see below), so its pid is also
 # its process-group id. A group-directed liveness probe reports "alive" while
 # any member of that group still runs — the stale wait-handle case the old
 # parent-chain walk covered — and "dead" only when the whole tree is gone.
@@ -249,7 +247,9 @@ recover_green_in_progress_pr() {
         if ! issue_has_in_progress_label "$_repo" "$_issue"; then
             continue
         fi
-        gh pr merge "$_pr" --repo "$_repo" --admin --squash --delete-branch >/dev/null 2>&1 || true
+        # T16 H3: review-quorum gate, fail closed; merge pinned to the verified head
+        _qo="$(autospec review-quorum merge-gate --repo-root "$REPO_DIR" --pr "$_pr" --repo "$_repo" --script-version 2 2>&1)" && _qh="$(printf '%s' "$_qo" | jq -er .merge_head)" || { printf 'run-drain: PR #%s not merged, review quorum: %s\n' "$_pr" "$_qo" >&2; continue; }
+        gh pr merge "$_pr" --repo "$_repo" --admin --squash --delete-branch --match-head-commit "$_qh" >/dev/null 2>&1 || true
         if pr_is_merged "$_repo" "$_pr"; then
             gh issue edit "$_issue" --repo "$_repo" --remove-label in-progress-by-bot >/dev/null 2>&1 || true
             printf 'autospec-autonomous-run-drain: stale wait handle recovery merged PR #%s for issue #%s\n' "$_pr" "$_issue"
@@ -283,25 +283,37 @@ EOF
     return 0
 }
 
+# Disk pre-flight (ON by default; AUTOSPEC_DISK_PREFLIGHT=off opts out): when
+# free space is below the threshold even after herdr-eng cleanup, park the
+# drain (exit 75) instead of launching a build that will fail.
+if [ -f "$SCRIPT_DIR/disk-hygiene.sh" ]; then
+    _drain_disk_rc=0
+    bash "$SCRIPT_DIR/disk-hygiene.sh" preflight --label autonomous-drain --path "$REPO_DIR" >&2 || _drain_disk_rc=$?
+    if [ "$_drain_disk_rc" -eq 75 ]; then
+        printf 'autospec-autonomous-run-drain: disk low; drain parked (code_health:disk_low_parked)\n' >&2
+        exit 75
+    fi
+fi
+
 # Provide a literal, shell-safe resume command so autospec-run preflight does
 # not interpolate `$autospec-run` as an unset shell variable under `set -u`.
-export AUTOSPEC_RESUME_COMMAND="${AUTOSPEC_RESUME_COMMAND:-cd $(printf '%q' "$REPO_DIR") && omx exec '\$autospec-run'}"
+export AUTOSPEC_RESUME_COMMAND="${AUTOSPEC_RESUME_COMMAND:-cd $(printf '%q' "$REPO_DIR") && codex exec '\$autospec-run'}"
 
-# Launch the omx child in its own session so it becomes its own process-group
+# Launch the codex child in its own session so it becomes its own process-group
 # leader: the shared reaper's 'separate-recursive' policy and the group
 # liveness probe above both require the child to own the group that gets
 # signalled. A plain `&` child stays in this script's group, which the helper
 # refuses to signal and the group probe would misread as this script's own
 # liveness.
 if ! command -v setsid >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
-    printf 'autospec-autonomous-run-drain: neither setsid nor python3 found; cannot launch omx in its own session\n' >&2
+    printf 'autospec-autonomous-run-drain: neither setsid nor python3 found; cannot launch codex in its own session\n' >&2
     exit 127
 fi
 NEW_SESSION_CMD=(python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])')
 if command -v setsid >/dev/null 2>&1; then
     NEW_SESSION_CMD=(setsid)
 fi
-"${NEW_SESSION_CMD[@]}" omx exec \
+"${NEW_SESSION_CMD[@]}" codex exec \
     --cd "$REPO_DIR" \
     --dangerously-bypass-approvals-and-sandbox \
     '$autospec-run' &

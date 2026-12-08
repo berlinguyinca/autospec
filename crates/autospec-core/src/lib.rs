@@ -17,6 +17,7 @@ pub mod autonomous {
     pub mod quality_balance;
     pub mod regrade;
     pub mod review_policy;
+    pub mod review_quorum;
     pub mod test_gate;
     pub mod tier15;
     pub mod tier2;
@@ -52,6 +53,7 @@ pub mod cron_log_contract;
 pub mod deadline_ratchet;
 pub mod declaration_conflict;
 pub mod declaration_ownership;
+pub mod delivery_benchmark;
 pub mod dependency_gates;
 pub mod deploy_drift;
 pub mod diff_coverage;
@@ -86,6 +88,7 @@ pub mod gate_verdict;
 pub mod grading;
 pub mod graph;
 pub mod growth;
+pub mod incident;
 pub mod guard_extraction;
 pub mod heartbeat;
 pub mod held_backlog;
@@ -129,6 +132,7 @@ pub mod post_merge;
 pub mod prefilter_scope;
 pub mod procedure;
 pub mod process_evidence;
+pub mod protocol;
 // Unix-only by design: pattern-based termination is built on `ps`, `pgrep`,
 // and `nix::sys::signal::kill` — the self-safety helper behind
 // `autospec process-kill` (issue #4448). The platform matrix for this

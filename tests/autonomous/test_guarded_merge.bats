@@ -1,10 +1,8 @@
 #!/usr/bin/env bats
 # tests/autonomous/test_guarded_merge.bats — issue #1732
-# Guarded-merge wrapper: per-diff blast-radius domain fence at the merge
-# chokepoint. Uses the REAL classifier + guardrails against a fixture
-# fenced-surfaces registry; stubs gh to drive changed-files/labels and to
-# record merge/label/comment calls. LABEL_API_FAIL / COMMENT_FAIL force the
-# `gh api .../labels` and `gh pr comment` calls to fail (issue #3479).
+# Guarded-merge wrapper: per-diff blast-radius fence at the merge chokepoint. REAL classifier +
+# guardrails against a fixture registry; gh is stubbed to drive files/labels and record calls
+# (LABEL_API_FAIL / COMMENT_FAIL force those calls to fail, issue #3479); autospec is stubbed.
 
 bats_require_minimum_version 1.5.0
 
@@ -34,17 +32,14 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
             exit 0 ;;
         *"--json statusCheckRollup"*)
             if [ "${ROLLUP_FAIL:-0}" = "1" ]; then exit 1; fi
-            # NOTE: no `${ROLLUP:-<json>}` default here. A `}` inside the
-            # default value closes the parameter expansion early, which silently
-            # appended `]}` to every rollup and made jq reject valid input.
+            # No `${ROLLUP:-<json>}` default: a `}` in it closes the expansion early.
             if [ -z "${ROLLUP+x}" ]; then
                 ROLLUP='[{"name":"build-test","conclusion":"SUCCESS"}]'
             fi
             printf '%s\n' "$ROLLUP"
             exit 0 ;;
         *"--json headRefOid"*)
-            # Same no-default trap as ROLLUP above: a `}` inside the default
-            # value would close the parameter expansion early.
+            # Same no-default trap as ROLLUP above.
             if [ -z "${HEAD_OID+x}" ]; then
                 HEAD_OID="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
             fi
@@ -61,6 +56,15 @@ if [ "$1" = "api" ]; then
         *"/labels"*)
             [ "${LABEL_API_FAIL:-0}" = "1" ] && exit 1
             exit 0 ;;
+        *"/contents/Cargo.toml"*)
+            # The PR head is a Rust workspace only when REPO_HAS_CARGO=1.
+            # REPO_HAS_CARGO=err simulates a non-404 API failure (rate limit).
+            [ "${REPO_HAS_CARGO:-0}" = "1" ] && exit 0
+            if [ "${REPO_HAS_CARGO:-0}" = "err" ]; then
+                echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+            fi
+            echo "gh: Not Found (HTTP 404)" >&2
+            exit 1 ;;
     esac
     exit 0
 fi
@@ -70,6 +74,12 @@ fi
 exit 0
 STUB
     chmod +x "$TMP/bin/gh"
+
+    # Review-quorum gate stub (T16): a passing merge-gate pinned to HEAD_OID; QUORUM_FAIL=1 refuses.
+    printf '%s\n' '#!/usr/bin/env bash' 'printf "autospec %s\n" "$*" >> "$GH_LOG"' \
+        '[ "${QUORUM_FAIL:-0}" = "1" ] && { echo "{\"ok\":false,\"merge_head\":null}"; exit 1; }' \
+        'printf "{\"ok\":true,\"merge_head\":\"%s\"}\n" "${HEAD_OID:-deadbeefdeadbeefdeadbeefdeadbeefdeadbeef}"' > "$TMP/bin/autospec"
+    chmod +x "$TMP/bin/autospec"
 
     # Fixture registry: fence ONLY the risk-engine crate.
     cat > "$TMP/fenced.yml" <<'YAML'
@@ -365,6 +375,7 @@ install_cargo_stub() {
     cat > "$TMP/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 printf 'cargo %s\n' "$*" >> "${CARGO_LOG:?}"
+if [ "$1" = "test" ]; then exit "${CARGO_TEST_RC:-0}"; fi
 exit "${CARGO_RC:-0}"
 CARGO
     chmod +x "$TMP/bin/cargo"
@@ -494,4 +505,117 @@ make_build_repo() {
     grep -q "pr merge 58" "$GH_LOG"
     # The throwaway worktree must not leak.
     [ "$(git -C "$TMP/brepo" worktree list | wc -l)" -eq 1 ]
+}
+
+# ── Fail-closed local build for Rust repos (cwd-independence) ───────────────
+# A merge invoked from a cwd that is not the target's checkout used to
+# warn-skip the build AND the shell-ratchet test, so a red main slipped in.
+# When the PR head carries a Cargo.toml, a skip is now an exit-2 refusal.
+
+@test "local build: Rust repo + cwd without Cargo.toml -> refuses (exit 2), NOT merged" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 60 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    grep -q "local build cannot run" <<<"$output"
+    ! grep -q "pr merge 60" "$GH_LOG"
+}
+
+@test "local build: Rust repo + head not present locally -> refuses (exit 2)" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 61 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    ! grep -q "pr merge 61" "$GH_LOG"
+}
+
+@test "local build: Rust repo + --no-require-local-build is the explicit opt-out" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=1
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 62 --repo o/r --fenced-surfaces "$TMP/fenced.yml" --no-require-local-build
+    [ "$status" -eq 0 ]
+    grep -q "pr merge 62" "$GH_LOG"
+}
+
+@test "ratchet: head with the shell-ratchet test runs it after the build" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    mkdir -p "$TMP/brepo/crates/autospec-core/tests"
+    : > "$TMP/brepo/crates/autospec-core/tests/shell_ratchet_allowlist.rs"
+    git -C "$TMP/brepo" add -A
+    git -C "$TMP/brepo" -c user.email=t@t -c user.name=t commit -q -m ratchet
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 63 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "cargo test -p autospec-core --test shell_ratchet_allowlist" "$CARGO_LOG"
+    grep -q "pr merge 63" "$GH_LOG"
+}
+
+@test "ratchet: a red shell-ratchet test blocks the merge" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    mkdir -p "$TMP/brepo/crates/autospec-core/tests"
+    : > "$TMP/brepo/crates/autospec-core/tests/shell_ratchet_allowlist.rs"
+    git -C "$TMP/brepo" add -A
+    git -C "$TMP/brepo" -c user.email=t@t -c user.name=t commit -q -m ratchet
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)" CARGO_TEST_RC=101
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 64 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 1 ]
+    grep -q "blocked local_build_failed" <<<"$output"
+    ! grep -q "pr merge 64" "$GH_LOG"
+}
+
+@test "local build: Cargo.toml probe fails with a non-404 error -> refuses (exit 2), NOT merged" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=err
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 65 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 2 ]
+    ! grep -q "pr merge 65" "$GH_LOG"
+}
+
+@test "local build: Cargo.toml probe 404 -> non-Rust, warn-skip, still merges" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS="" REPO_HAS_CARGO=0
+    install_cargo_stub
+    mkdir -p "$TMP/plain"
+    cd "$TMP/plain"
+    run bash "$WRAPPER" --pr 66 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "local-build-skipped" <<<"$output"
+    grep -q "pr merge 66" "$GH_LOG"
+}
+
+@test "ratchet: head without the shell-ratchet test runs only the build" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)"
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 67 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 0 ]
+    grep -q "cargo build --workspace --all-targets" "$CARGO_LOG"
+    ! grep -q "cargo test" "$CARGO_LOG"
+}
+
+@test "local build: the refusal comment names both the build and the ratchet test" {
+    export FILES="crates/backtesting/src/engine.rs" LABELS=""
+    install_cargo_stub
+    make_build_repo "$TMP/brepo"
+    export HEAD_OID="$(git -C "$TMP/brepo" rev-parse HEAD)" CARGO_RC=101
+    cd "$TMP/brepo"
+    run bash "$WRAPPER" --pr 68 --repo o/r --fenced-surfaces "$TMP/fenced.yml"
+    [ "$status" -eq 1 ]
+    grep -q "shell_ratchet_allowlist" "$GH_LOG"
 }

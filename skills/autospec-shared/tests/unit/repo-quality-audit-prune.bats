@@ -61,3 +61,55 @@ teardown() {
     run jq -e '[.findings[] | select(.probe=="f64-numeric-invariant") | .file] | sort == ["src/build/kept.rs","src/included.rs"]' "$TEST_TMP/audit.json"
     [ "$status" -eq 0 ]
 }
+
+@test "git work trees scan only tracked files, not nested worktrees or ignored output" {
+    git -C "$REPO" init -q
+    printf 'coverage/\n' > "$REPO/.gitignore"
+    git -C "$REPO" add .gitignore package.json src tests
+    git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm init
+    mkdir -p "$REPO/.worktrees/w1/dist" "$REPO/coverage" "$REPO/.omc"
+    for f in .worktrees/w1/dist/a.js coverage/b.js .omc/c.js; do
+        printf 'console.log(1);\n%.0s' 1 2 3 4 5 6 7 8 > "$REPO/$f"
+    done
+    printf 'pub const PRICE: f64 = 1.0;\n' > "$REPO/coverage/x.rs"
+
+    run env AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file | test("worktrees|coverage|\\.omc"))] | length == 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "a repo nested untracked inside another git repo still falls back to the walk" {
+    git -C "$TEST_TMP" init -q
+    printf 'console.log(1);\n%.0s' 1 2 3 4 5 6 7 8 > "$REPO/src/app.js"
+
+    run env AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "a fresh git init with no commits falls back to the walk" {
+    git -C "$REPO" init -q
+    printf 'console.log(1);\n%.0s' 1 2 3 4 5 6 7 8 > "$REPO/src/app.js"
+
+    run env AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    [ "$status" -eq 0 ]
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}
+
+@test "tracked-file scan works when bash on PATH is /bin/bash (3.2 on macOS)" {
+    git -C "$REPO" init -q && git -C "$REPO" add package.json src tests
+    git -C "$REPO" -c user.name=t -c user.email=t@t commit -qm init
+    mkdir -p "$TEST_TMP/oldbash" && ln -s /bin/bash "$TEST_TMP/oldbash/bash"
+    run env PATH="$TEST_TMP/oldbash:$PATH" AUTOSPEC_QUALITY_AUDIT_DEBUG_THRESHOLD=1 AUTOSPEC_QUALITY_AUDIT_LARGE_FILE_LINES=1 \
+        bash "$AUDIT" --repo "$REPO" --json "$TEST_TMP/audit.json" --markdown "$TEST_TMP/audit.md"
+    run jq -e '[.findings[] | select(.file == "src/app.js")] | length > 0' "$TEST_TMP/audit.json"
+    [ "$status" -eq 0 ]
+}

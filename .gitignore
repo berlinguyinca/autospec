@@ -91,3 +91,6 @@ batch-donel.json
 .ci-cargo/
 .ci-venv/
 .af-registry-woodpecker.yml
+
+# Per-test scratch dirs (never /tmp)
+.test-tmp/
