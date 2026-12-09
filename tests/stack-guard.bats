@@ -43,8 +43,64 @@ stub_gh() {
     chmod +x "$BIN/gh"
 }
 
-# no_gh — fake gh on $BIN that reports no open PRs.
-no_gh() { printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/gh"; chmod +x "$BIN/gh"; }
+# gh_no_prs — fake gh that WORKS and reports no open PRs. A successful empty
+# answer is a fact about the stack: the base really is an orphan.
+# (Distinct from no_gh_at_all, which removes gh and must not be read this way.)
+gh_no_prs() {
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'if [ "$1" = "pr" ] && [ "$2" = "list" ]; then exit 0; fi\n'
+        printf 'exit 0\n'
+    } > "$BIN/gh"
+    chmod +x "$BIN/gh"
+}
+
+# no_gh_at_all — remove gh from PATH entirely, the Woodpecker CI image shape (#4724).
+# no_gh_at_all — put NO gh on PATH, the Woodpecker CI image shape (#4724).
+#
+# `rm $BIN/gh` is not enough: a developer machine has a real gh at
+# /opt/homebrew/bin/gh or /usr/local/bin/gh, and PATH still resolves it, so the
+# guard would take the gh branch and the test would pass for the wrong reason.
+# A `gh` that fails to execute stands in for absence, which is what the CI image
+# really looks like to `command -v` plus a failed call.
+no_gh_at_all() {
+    printf '#!/usr/bin/env bash\nexit 127\n' > "$BIN/gh"
+    chmod -x "$BIN/gh"
+}
+
+# no_gh — alias kept for the pre-#4724 tests, which use it to mean "the open-PR
+# query returns nothing". Those tests assert the verified non-linear finding, so
+# they need a gh that answers, not one that is missing.
+no_gh() { gh_no_prs; }
+
+# stub_open_heads <branches...> — fake curl serving the open-PR list from the GitHub
+# REST API, the seam stack-guard.sh uses when gh is absent (#4724). The payload
+# mirrors the real response shape: an array of objects with a nested head.ref,
+# not a bare list of strings.
+stub_open_heads() {
+    local payload="[" first=1 branch
+    for branch in "$@"; do
+        [ "$first" -eq 1 ] || payload+=$','
+        payload+="{\"head\":{\"ref\":\"${branch}\"}}"
+        first=0
+    done
+    payload+=']'
+    # Written with a heredoc, not nested printf: the payload carries double
+    # quotes and a printf format string would eat them.
+    cat > "$BIN/curl" <<CURL
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in
+    *pulls*) cat <<'JSON'
+${payload}
+JSON
+exit 0 ;;
+  esac
+done
+exit 1
+CURL
+    chmod +x "$BIN/curl"
+}
 
 # run_guard <guard-args...> — run the guard in $REPO with the stubbed PATH, advisory mode.
 run_guard() { ( cd "$REPO" && PATH="$BIN:$PATH" bash "$GUARD" --default-branch main "$@" ); }
@@ -142,4 +198,63 @@ run_guard_strict() { ( cd "$REPO" && PATH="$BIN:$PATH" AUTOSPEC_PR_SIZE_STRICT=1
     run run_guard --base orphan --head child --assume-linear
     [ "$status" -eq 0 ]
     [[ "$output" == *"linear"* ]]
+}
+
+@test "stack-guard: an absent gh never reports a stack non-linear (#4724)" {
+    # The Woodpecker image has no gh. Before #4724 the linearity half read an
+    # empty open-head list and reported EVERY non-default base as non-linear —
+    # a green advisory asserting nothing, the bad shape. It must now say it could
+    # not verify, and must not be confused with a verified non-linear stack.
+    no_gh_at_all
+    commit_on orphan o.txt "x"
+    commit_on child c.txt "y"
+    run run_guard --base orphan --head child
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"STACK_BASE_UNVERIFIED"* ]]
+    # A verified non-linear finding must NOT be emitted when the check could not run.
+    [[ "$output" != *"is not main and not an open PR head"* ]]
+}
+
+@test "stack-guard: the curl+jq seam finds an open PR head when gh is absent (#4724)" {
+    # Option 2 from the issue: query the REST API directly. curl and jq are in the
+    # image; gh is not.
+    no_gh_at_all
+    stub_open_heads orphan other-branch
+    git -C "$REPO" remote add origin https://github.com/berlinguyinca/autospec.git
+    commit_on orphan o.txt "x"
+    commit_on child c.txt "y"
+    # A real gh on the developer's PATH answers `gh pr list` successfully and
+    # would mask the seam under test, so the seam is selected explicitly.
+    run run_guard --base orphan --head child --open-heads-cmd "curl -fsS https://api.github.com/repos/$AUTOSPEC_OPEN_HEADS_REPO/pulls | jq -r '.[].head.ref'"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"base orphan is the head of an open PR"* ]]
+}
+
+@test "stack-guard: an unreachable API is unverified, not non-linear (#4724)" {
+    # A failed query must not be read as "no open PRs". Distinguishing the two is
+    # the whole point: one is a fact about the stack, the other is a fact about
+    # the network.
+    no_gh_at_all
+    printf '#!/usr/bin/env bash\nexit 7\n' > "$BIN/curl"
+    chmod +x "$BIN/curl"
+    commit_on orphan o.txt "x"
+    commit_on child c.txt "y"
+    run run_guard --base orphan --head child
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"STACK_BASE_UNVERIFIED"* ]]
+    [[ "$output" != *"is not main and not an open PR head"* ]]
+}
+
+@test "stack-guard: a verified empty open-PR list is still non-linear (#4724)" {
+    # The converse guard: a query that SUCCEEDS and returns nothing really does
+    # mean the base is an orphan, so the finding must still fire.
+    no_gh_at_all
+    stub_open_heads
+    git -C "$REPO" remote add origin https://github.com/berlinguyinca/autospec.git
+    commit_on orphan o.txt "x"
+    commit_on child c.txt "y"
+    run run_guard --base orphan --head child --open-heads-cmd "curl -fsS https://api.github.com/repos/$AUTOSPEC_OPEN_HEADS_REPO/pulls | jq -r '.[].head.ref'"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"is not main and not an open PR head"* ]]
+    [[ "$output" != *"STACK_BASE_UNVERIFIED"* ]]
 }

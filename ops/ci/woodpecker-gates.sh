@@ -418,13 +418,15 @@ gate_stack_guard() {
     # the flag the resolution falls through to the literal "main", which is
     # right today and silently wrong the day the default branch is renamed.
     #
-    # PARTIAL REPRODUCTION, stated here and in the PR body: the linearity
-    # half of this gate calls `gh pr list` to check that a PR's base is the
-    # head of another open PR. With no gh, that call fails, the open-head
-    # list is empty, and any PR whose base is NOT the default branch is
-    # reported non-linear -- advisory at AUTOSPEC_PR_SIZE_STRICT=0, which is
-    # the setting TeamCity used, so it does not block. The per-layer PR_SIZE
-    # half is unaffected and fully reproduced.
+    # The linearity half needs the head branches of open PRs. gh is not in this
+    # image, so the script falls back to the GitHub REST API via curl+jq (#4724,
+    # option 2 in the issue). Before that fix a failed gh call read as an empty
+    # list and every non-default base was reported non-linear -- advisory here at
+    # AUTOSPEC_PR_SIZE_STRICT=0, so a green check asserting nothing. A query that
+    # fails now emits STACK_BASE_UNVERIFIED rather than a verdict.
+    #
+    # Remaining gap: the query is unauthenticated, so it shares GitHub's
+    # anonymous rate limit across all concurrent builds on this repo.
     bash scripts/stack-guard.sh \
         --base "origin/${target}" \
         --head HEAD \
