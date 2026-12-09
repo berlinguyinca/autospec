@@ -25,6 +25,7 @@ HEAD_REF=""
 REPO=""
 DEFAULT_BRANCH="${AUTOSPEC_STACK_DEFAULT_BRANCH:-}"
 ASSUME_LINEAR=0
+OPEN_HEADS_CMD="${AUTOSPEC_OPEN_HEADS_CMD:-}"
 STRICT="${AUTOSPEC_PR_SIZE_STRICT:-0}"
 
 usage() {
@@ -42,11 +43,16 @@ Options:
   --repo OWNER/NAME  Repo for gh queries (default: current repo)
   --default-branch B Default branch name (default: gh repo view, else main)
   --assume-linear    Skip the open-PR linearity check (base just needs to resolve)
+  --open-heads-cmd C Command printing open PR head branches, one per line. Used
+                     instead of gh and the REST API; its exit status decides
+                     whether the linearity check ran. The repo slug is exported
+                     as AUTOSPEC_OPEN_HEADS_REPO (#4724).
   -h, --help         Show this help
 
 Environment:
   AUTOSPEC_PR_SIZE_STRICT=1      Make findings blocking instead of advisory
   AUTOSPEC_STACK_DEFAULT_BRANCH  Default branch name
+  AUTOSPEC_OPEN_HEADS_CMD   Same as --open-heads-cmd
 EOF
 }
 
@@ -60,12 +66,62 @@ while [ $# -gt 0 ]; do
         --repo) [ $# -ge 2 ] || die "--repo requires an argument"; REPO="$2"; shift 2 ;;
         --default-branch) [ $# -ge 2 ] || die "--default-branch requires an argument"; DEFAULT_BRANCH="$2"; shift 2 ;;
         --assume-linear) ASSUME_LINEAR=1; shift ;;
+        --open-heads-cmd) [ $# -ge 2 ] || die "--open-heads-cmd requires an argument"; OPEN_HEADS_CMD="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "unknown argument: $1" ;;
     esac
 done
 
 gh_cmd() { if [ -n "$REPO" ]; then gh --repo "$REPO" "$@"; else gh "$@"; fi; }
+
+# Resolve the repo slug for the REST API, from --repo or the git remote.
+repo_slug() {
+    if [ -n "$REPO" ]; then printf '%s\n' "$REPO"; return 0; fi
+    git config --get remote.origin.url 2>/dev/null \
+        | sed -n 's#^.*github\.com[:/]\(.*/[^/.]*\)\(\.git\)$#\1#p; s#^.*github\.com[:/]\(.*/[^/.]*\)$#\1#p'
+}
+
+# List the head branches of open PRs. Prints the branches on success and
+# returns 0; on failure it prints nothing and returns non-zero, so a caller can
+# tell "no open PRs" from "could not ask". That distinction is the point of
+# #4724: reading a failed query as an empty list reported every stacked PR as
+# non-linear, and at AUTOSPEC_PR_SIZE_STRICT=0 that is a green check asserting
+# nothing.
+#
+# Order of preference: an explicit --open-heads-cmd, then gh when it actually
+# answers, then the REST API through curl+jq -- both of which are in the
+# Woodpecker CI image and gh is not. The query is unauthenticated, so a repo
+# over the anonymous rate limit reports unverified rather than failing the build.
+#
+# `command -v gh` alone is not enough to prefer gh: a gh that exists but cannot
+# authenticate answers the probe and then fails the real query, and treating
+# that failure as "no open PRs" is the exact bug this closes. gh is therefore
+# used only when its query itself succeeds.
+open_pr_heads() {
+    local slug heads
+    if [ -n "$OPEN_HEADS_CMD" ]; then
+        # A caller that already has GitHub access passes the whole command (#4724
+        # option 3), with the repo slug exported as AUTOSPEC_OPEN_HEADS_REPO so a
+        # command needing the owner/name can reach it. Its exit status is the
+        # verdict, unmodified.
+        AUTOSPEC_OPEN_HEADS_REPO="$(repo_slug)" bash -c "$OPEN_HEADS_CMD"
+        return $?
+    fi
+    if command -v gh >/dev/null 2>&1; then
+        if heads="$(gh_cmd pr list --state open --limit 200 --json headRefName \
+            --jq '.[].headRefName' 2>/dev/null)"; then
+            printf '%s\n' "$heads"
+            return 0
+        fi
+    fi
+    command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
+    slug="$(repo_slug)"
+    [ -n "$slug" ] || return 1
+    curl -fsS --max-time 15 \
+        -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/${slug}/pulls?state=open&per_page=200" 2>/dev/null \
+        | jq -r '.[].head.ref' 2>/dev/null
+}
 
 # Resolve base/head from the PR number when not supplied directly.
 if [ -n "$PR" ]; then
@@ -99,16 +155,31 @@ case "$pr_size_line" in ERROR:*) pr_size_blocking=1 ;; esac
 # ── Linearity: base must be the default branch or an open PR's head branch ───
 linear=1
 linear_reason="base ${base_name} == default branch ${DEFAULT_BRANCH}"
+linear_unverified=0
 if [ "$ASSUME_LINEAR" -ne 1 ] && [ "$base_name" != "$DEFAULT_BRANCH" ]; then
+    # A non-zero exit means the query failed, which is NOT the same as an empty
+    # answer. Collapsing the two is what made this gate inert on Woodpecker.
+    # `linear` starts at 1 (the default-branch case already settled); reaching
+    # here means it is unproven, so it is cleared before the search.
     linear=0
-    heads="$(gh_cmd pr list --state open --limit 200 --json headRefName --jq '.[].headRefName' 2>/dev/null || true)"
-    while IFS= read -r h; do
-        if [ "$h" = "$base_name" ]; then
-            linear=1
-            linear_reason="base ${base_name} is the head of an open PR"
-            break
+    if heads="$(open_pr_heads)"; then
+        while IFS= read -r h; do
+            if [ "$h" = "$base_name" ]; then
+                linear=1
+                linear_reason="base ${base_name} is the head of an open PR"
+                break
+            fi
+        done <<< "$heads"
+        if [ "$linear" -eq 0 ]; then
+            linear_reason="base ${base_name} is not ${DEFAULT_BRANCH} and not an open PR head"
         fi
-    done <<< "$heads"
+    else
+        # Could not determine the open-PR list: say so rather than assert a
+        # verdict the check had no data to support.
+        linear=1
+        linear_unverified=1
+        linear_reason="base ${base_name} != ${DEFAULT_BRANCH}, open-PR list unavailable (no gh, no curl/jq, or the API call failed)"
+    fi
 fi
 
 # ── Emit findings ─────────────────────────────────────────────────────────────
@@ -119,7 +190,12 @@ if [ -n "$pr_size_line" ]; then
 else
     printf 'INFO:PR_SIZE:-:-: per-layer (base...head) under cap\n'
 fi
-if [ "$linear" -eq 1 ]; then
+if [ "$linear_unverified" -eq 1 ]; then
+    # A distinct token so CI and a reader can tell "not checked" from "checked
+    # and clean". Advisory, never blocking: an unavailable API is not a defect
+    # in the stack.
+    printf 'INFO:STACK_BASE_UNVERIFIED:-:-: %s\n' "$linear_reason"
+elif [ "$linear" -eq 1 ]; then
     printf 'INFO:STACK_BASE:-:-: linear: %s\n' "$linear_reason"
 else
     if [ "$STRICT" = "1" ]; then

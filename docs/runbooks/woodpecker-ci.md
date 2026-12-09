@@ -277,12 +277,23 @@ These are deliberate gaps, not oversights. Each has an issue.
   TeamCity keeps asserting it until the debt is cleared. The registry filter
   that drops `latency_budget_validate_fast` is implemented and commented in
   `gate_architecture_fitness`, ready for the day the gate is green.
-- **`stack-guard`'s linearity half is inert.** `scripts/stack-guard.sh` calls
-  `gh pr list` to check that a PR's base is the head of another open PR. There
-  is no `gh` in the image, so the open-head list is always empty and any PR
-  based on something other than the default branch reads as non-linear —
-  advisory at `AUTOSPEC_PR_SIZE_STRICT=0`, so it does not block. The per-layer
-  `PR_SIZE` half is fully reproduced.
+- **`stack-guard`'s linearity half no longer reports a verdict it cannot
+  support.** `scripts/stack-guard.sh` needs the head branches of open PRs to
+  check that a PR's base is the head of another open PR. There is no `gh` in the
+  image, so the script now falls back to the GitHub REST API through `curl` +
+  `jq`, both of which are present. Before #4724 the failed `gh` call was read as
+  an empty list, so any PR based on something other than the default branch read
+  as non-linear — advisory at `AUTOSPEC_PR_SIZE_STRICT=0`, which made it a green
+  check asserting nothing. A query that fails now emits `STACK_BASE_UNVERIFIED`
+  instead of a finding, and `--open-heads-cmd` / `AUTOSPEC_OPEN_HEADS_CMD` lets a
+  caller that already has GitHub access supply the list. The per-layer `PR_SIZE`
+  half is fully reproduced.
+
+  Still not reproduced: the query is unauthenticated, so it is subject to
+  GitHub's anonymous rate limit. A repo that exhausts it reports unverified
+  rather than failing the build. Getting a token to the step needs the agent
+  environment (`ci-agent.sbatch` stages `GITHUB_TOKEN` for the git credential);
+  Woodpecker secrets do not reach steps on this backend.
 - **`python-suites` runs on 3.13, not 3.12.** TeamCity asserted
   `sys.version_info[:2] == (3, 12)` against its Ubuntu 24.04 agent. This image
   is Debian 13 and has only 3.13.5, and a step cannot install another
