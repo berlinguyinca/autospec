@@ -7,9 +7,17 @@ TEST_RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 TEST_HOME="$(mktemp -d -t autospec-install-path.XXXXXX)"
 TEMP_SCRIPTS_DIR="$(mktemp -d -t autospec-ephemeral-scripts.XXXXXX)"
 # The isolated HOME verifies install *paths*; compilation does not need isolation.
-# Share a stable target dir with the host (like CARGO_HOME/RUSTUP_HOME above) so
+# Share a target dir with the host (like CARGO_HOME/RUSTUP_HOME above) so
 # `cargo build --release` stays incremental across runs (issue #3739).
-TEST_TARGET_DIR="${AUTOSPEC_TEST_TARGET_DIR:-${TMPDIR:-/tmp}/autospec-install-test-target}"
+#
+# The default used to be under TMPDIR, which defeats that intent: the OS reaps
+# it, so after a reboot or on a fresh CI image the dir is cold and every run
+# pays a full workspace `cargo build --release` -- minutes, inside a test, inside
+# `validate`. That is what made check_install_tests (#4740) run long enough to
+# look like a silent failure rather than a slow one. The workspace `target/` is
+# gitignored, already excluded from the repository scans, and warm by the time
+# the tests run, so it is the dir #3739 actually meant.
+TEST_TARGET_DIR="${AUTOSPEC_TEST_TARGET_DIR:-$SCRIPT_DIR/target}"
 cleanup() {
     find "$TEST_HOME" -type d -exec chmod u+w {} + 2>/dev/null || true
     rm -rf "$TEST_HOME" "$TEMP_SCRIPTS_DIR"
