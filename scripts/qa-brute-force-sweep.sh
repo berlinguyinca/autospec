@@ -388,40 +388,113 @@ has_proper_rep_library() {
 # Emit numbered substring-style candidate lines after removing evidence that
 # only verifies or reports output. STRING_MATCH_DOMAIN_LOGIC remains a
 # file-scope heuristic — the proper-rep-library import already scopes it.
+#
+# The owner of a substring check is the call it sits inside, and that call does
+# not have to be on the same line: a multi-line Rust assertion writes `assert!(`
+# on one line and the `.contains(` on the next. A line-scoped scan sees no owner
+# on the candidate's own line and counts it as domain logic. This is the shape
+# that filed the code_health batch against crates/autospec-core/tests/recovery_path.rs,
+# where every `.contains` occurrence is an assertion argument.
+#
+# Because the enclosing line is not necessarily a candidate, the whole file goes
+# to awk rather than a pre-filtered `grep` stream: grep would drop the
+# `assert!(` line before awk ever saw it, and no amount of awk state can recover
+# a line that was filtered out. awk therefore does the matching itself, tracks
+# paren depth, and remembers the innermost assert/report call that is still open.
 substring_candidate_lines() {
     local file="$1" lang="$2"
-    local pattern candidate_re
+    local pattern
     case "$lang" in
-        python)     pattern='\bin (name|s|x|input|text|target)\b'; candidate_re='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
-        javascript) pattern='\.(includes|indexOf|startsWith|endsWith)\('; candidate_re='[.](includes|indexof|startswith|endswith)[[:space:]]*[(]' ;;
-        go)         pattern='\bcontains\(.*"[^"]+"\)|strings\.Contains'; candidate_re='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
-        java)       pattern='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
-        scala)      pattern='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
-        rust)       pattern='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
+        python)     pattern='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
+        javascript) pattern='[.](includes|indexof|startswith|endswith)[[:space:]]*[(]' ;;
+        go)         pattern='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
+        java)       pattern='[.]contains[[:space:]]*[(]' ;;
+        scala)      pattern='[.]contains[[:space:]]*[(]' ;;
+        rust)       pattern='[.]contains[[:space:]]*[(]' ;;
         *)          return 0 ;;
     esac
-    grep -nE "$pattern" "$file" 2>/dev/null | awk -v candidate_re="$candidate_re" '
+    awk -v candidate_re="$pattern" '
+        function is_evidence(text) {
+            if (text ~ /(^|[^[:alnum:]_])assert[[:space:]]+/) return 1
+            if (text ~ /(^|[^[:alnum:]_])([[:alnum:]_]*assert[[:alnum:]_]*|expect[[:alnum:]_]*|[[:alnum:]_]*snapshot[[:alnum:]_]*)([[:space:]]*\(|[[:space:]]*!)/) return 1
+            if (text ~ /(^|[^[:alnum:]_])(print|println|eprint|eprintln|debug|info|warn|error|trace)!?[[:space:]]*\(/) return 1
+            if (text ~ /(console|log|logger)\.(log|debug|info|warn|error|trace)[[:space:]]*\(/) return 1
+            if (text ~ /system\.(out|err)\.print(ln)?[[:space:]]*\(/) return 1
+            return 0
+        }
         {
             text = $0
-            sub(/^[0-9]+:/, "", text)
             lower = tolower(text)
             trimmed = lower
             sub(/^[[:space:]]+/, "", trimmed)
 
-            if (trimmed ~ /^(#|\/\/|\/\*|\*)/) next
+            # Unit tests live inline in src/ under #[cfg(test)] as well as in a
+            # tests/ directory, so path scoping cannot exclude them.
+            if (trimmed ~ /^#\[cfg\(test\)\]/) in_test = 1
+
+            if (trimmed ~ /^(#|\/\/|\/\*|\*)/) {
+                # A comment still changes paren depth if it holds unbalanced
+                # brackets, but it is never a candidate.
+                next
+            }
+
             candidate_at = match(lower, candidate_re)
-            owner = candidate_at ? substr(lower, 1, candidate_at - 1) : lower
-            sub(/^.*;/, "", owner)
+            if (candidate_at > 0) {
+                owner = substr(lower, 1, candidate_at - 1)
+                # Drop text already closed by a semicolon so an unrelated earlier
+                # statement cannot leak an owner forward onto this line.
+                sub(/^.*;/, "", owner)
 
-            if (owner ~ /(^|[^[:alnum:]_])assert[[:space:]]+/) next
-            if (owner ~ /(^|[^[:alnum:]_])([[:alnum:]_]*assert[[:alnum:]_]*|expect[[:alnum:]_]*|[[:alnum:]_]*snapshot[[:alnum:]_]*)([[:space:]]*\(|[[:space:]]*!)/) next
-            if (owner ~ /(^|[^[:alnum:]_])(print|println|eprint|eprintln|debug|info|warn|error|trace)!?[[:space:]]*\(/) next
-            if (owner ~ /(console|log|logger)\.(log|debug|info|warn|error|trace)[[:space:]]*\(/) next
-            if (owner ~ /system\.(out|err)\.print(ln)?[[:space:]]*\(/) next
+                # Evidence when a still-open assert/report call encloses this
+                # candidate, or when this line itself is such a call.
+                evidence = (enclosing != "") ? 1 : is_evidence(owner)
+                if (!evidence) {
+                    # A candidate that opens the call it belongs to, e.g.
+                    # `assert!(\n    x.contains(...)` where assert! is above.
+                    rest = substr(lower, candidate_at)
+                    depth = 0
+                    for (i = 1; i <= length(rest); i++) {
+                        c = substr(rest, i, 1)
+                        if (c == "(" || c == "{") depth++
+                        else if (c == ")" || c == "}") depth--
+                    }
+                    if (depth > 0 && is_evidence(owner)) evidence = 1
+                }
 
-            print $0
+                if (evidence || in_test) {
+                    enclosing = is_evidence(owner) ? owner : enclosing
+                    next
+                }
+
+                print NR ":" text
+            }
+
+            # Advance the running depth over the whole line and keep the
+            # innermost assert/report call that is still unclosed, so a
+            # candidate on a following line knows what encloses it. Depth must
+            # accumulate across lines: `assert!(` on one line is still open on
+            # the next, which is the whole point. A statement terminated by a
+            # semicolon closes everything, so depth and the carried call reset
+            # there.
+            for (i = 1; i <= length(lower); i++) {
+                c = substr(lower, i, 1)
+                if (c == "(" || c == "{") {
+                    depth++
+                    window = substr(lower, 1, i)
+                    sub(/^.*;/, "", window)
+                    if (is_evidence(window)) enclosing = window
+                } else if (c == ")" || c == "}") {
+                    if (depth > 0) {
+                        depth--
+                        # Leaving a call closes whatever it held open.
+                        if (depth == 0) enclosing = ""
+                    }
+                } else if (c == ";" && depth == 0) {
+                    enclosing = ""
+                }
+            }
         }
-    ' || true
+    ' "$file" 2>/dev/null || true
 }
 
 # ---- per-function range parsing (issue #640) ----
