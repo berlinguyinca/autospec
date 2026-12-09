@@ -72,6 +72,7 @@ pub const DEADLINE_BASELINE: &[(&str, u64)] = &[
     ("crates/autospec-cli/src/commands/autonomous/tier2_runner_tests.rs", 3),
     ("crates/autospec-cli/src/commands/autonomous/waterfall.rs", 1),
     ("crates/autospec-cli/src/commands/autonomous/waterfall_tests.rs", 1),
+    ("crates/autospec-cli/src/commands/review_quorum/herdr.rs", 1),
     ("crates/autospec-cli/src/commands/runtime/env.rs", 1),
     ("crates/autospec-cli/src/commands/runtime/env/session.rs", 1),
     ("crates/autospec-cli/tests/autonomous_accountability_github/binding.rs", 1),

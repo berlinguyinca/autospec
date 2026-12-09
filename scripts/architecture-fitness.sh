@@ -188,12 +188,28 @@ def cfg_test_lines(lines):
     return inside
 
 
+def strip_string_literals(line):
+    """The line with every double-quoted literal replaced by an empty string.
+
+    A path in a string literal names a file; it does not import one. Stripping
+    the literals before matching separates the two: `use autospec_cli::thing`
+    survives, `let path = "crates/autospec-cli/src/x.rs"` does not.
+
+    Escapes are consumed so an escaped quote cannot end a literal early and
+    leak the rest of the line into the match. Rust raw strings are not handled:
+    `r"..."` closes on the first quote either way, and a `r#"..."#` spanning
+    lines is not a single-line pattern match anyway.
+    """
+    return re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+
+
 def run_forbidden_pattern(ff):
     pattern = re.compile(str(ff.get("pattern", "")))
     threshold = int(ff.get("threshold", 0))
     paths = ff.get("paths") or []
     exclude_paths = ff.get("exclude_paths") or []
     skip_cfg_test = bool(ff.get("skip_cfg_test", False))
+    skip_literals = bool(ff.get("skip_string_literals", False))
     locations = []
     count = 0
     for rel, path in repo_files(paths, exclude_paths):
@@ -205,7 +221,8 @@ def run_forbidden_pattern(ff):
         for line_no, text in enumerate(lines, 1):
             if line_no in skipped:
                 continue
-            if pattern.search(text):
+            candidate = strip_string_literals(text) if skip_literals else text
+            if pattern.search(candidate):
                 count += 1
                 locations.append({"path": rel, "line": line_no, "excerpt": text.strip()[:160]})
     return count <= threshold, count, locations

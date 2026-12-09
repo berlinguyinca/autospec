@@ -98,6 +98,50 @@ RS
     rm -rf "$scratch"
 }
 
+@test "core-to-CLI direction ignores path strings that are data, not dependencies" {
+    scratch="$(mktemp -d)"
+    mkdir -p "$scratch/crates/autospec-core/src"
+    cp "$REGISTRY" "$scratch/registry.yml"
+
+    # #4723: 52 of the 73 occurrences were DEADLINE_BASELINE rows in
+    # src/deadline_ratchet.rs, a per-file ceiling table keyed by repo-relative
+    # path. Those strings are the gate's own input -- naming a file imports
+    # nothing -- and `cargo tree -p autospec-core` showed zero autospec-cli edges.
+    # A baseline table is the canonical shape of this false positive: it must
+    # name other crates' files to do its job.
+    cat > "$scratch/crates/autospec-core/src/lib.rs" <<'RS'
+pub const BASELINE: &[(&str, u64)] = &[
+    ("crates/autospec-cli/src/commands/autonomous.rs", 4),
+    ("crates/autospec-cli/src/commands/autonomous/drain.rs", 2),
+];
+RS
+    run bash "$FITNESS" run --registry "$scratch/registry.yml" --repo "$scratch" --json
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.results[] | select(.id=="rust_core_cli_direction" and .observed==0)' >/dev/null
+
+    # A real edge in the same file is still caught, so the rule narrows the
+    # match rather than switching the gate off.
+    cat >> "$scratch/crates/autospec-core/src/lib.rs" <<'RS'
+
+pub use autospec_cli::thing;
+RS
+    run bash "$FITNESS" run --registry "$scratch/registry.yml" --repo "$scratch" --json
+    [ "$status" -ne 0 ]
+    echo "$output" | jq -e '.results[] | select(.id=="rust_core_cli_direction" and .observed==1)' >/dev/null
+
+    # Comments are NOT skipped: a commented-out import is still a statement of
+    # intent, and test_fitness_engine.bats already pins that above.
+    cat > "$scratch/crates/autospec-core/src/lib.rs" <<'RS'
+// use autospec_cli::thing;
+pub fn real_code() {}
+RS
+    run bash "$FITNESS" run --registry "$scratch/registry.yml" --repo "$scratch" --json
+    [ "$status" -ne 0 ]
+    echo "$output" | jq -e '.results[] | select(.id=="rust_core_cli_direction" and .observed==1)' >/dev/null
+
+    rm -rf "$scratch"
+}
+
 @test "financial gate matches money-denominated identifiers, not every f64" {
     scratch="$(mktemp -d)"
     mkdir -p "$scratch/crates/autospec-core/src"
