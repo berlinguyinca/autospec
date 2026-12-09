@@ -64,6 +64,16 @@ fitness_functions:
     # modules are excluded; production source, comments included, still counts, and the
     # Cargo.toml arm of `paths` is unaffected because the skip is .rs-only.
     skip_cfg_test: true
+    # A string literal is data, not a dependency (#4723). `use autospec_cli::thing` is
+    # an edge the compiler enforces; `let path = "crates/autospec-cli/src/x.rs"` names
+    # a file and imports nothing. Measured: of 73 occurrences, 52 are DEADLINE_BASELINE
+    # rows in src/deadline_ratchet.rs -- a per-file ceiling table keyed by repo-relative
+    # path, so the CLI paths there are the gate's own input, not a layering choice --
+    # and `cargo tree -p autospec-core` shows zero autospec-cli edges. Stripping string
+    # literals before matching keeps the real edge and drops the data. Comments are
+    # NOT skipped: a commented-out import is still a statement of intent, and
+    # test_fitness_engine.bats pins that.
+    skip_string_literals: true
     metric: core_to_cli_dependency_occurrences
     issue:
       title: 'fix: restore Rust core dependency direction'
