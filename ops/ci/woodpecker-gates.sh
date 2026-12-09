@@ -267,24 +267,45 @@ gate_architecture_fitness() {
 gate_python_suites() {
     step "python suites (context-monitor)"
 
-    # THE INTERPRETER IS 3.13 HERE, NOT THE 3.12 TEAMCITY ASSERTED.
+    # THE ASSERTION IS A FLOOR, NOT AN EQUALITY -- and the number comes from
+    # the package, not from this file.
     #
-    # TeamCity asserted `sys.version_info[:2] == (3, 12)` rather than
-    # installing a version, because its Ubuntu 24.04 agent image shipped
-    # 3.12.3 as the system python and a silent drift would change what the
-    # suites exercise. The assertion, not the number, is the point.
+    # TeamCity asserted `sys.version_info[:2] == (3, 12)` rather than installing
+    # a version, because its Ubuntu 24.04 agent shipped 3.12.3 and a silent
+    # drift would change what the suites exercise. The assertion, not the
+    # number, was the point -- but an equality also asserts something false:
+    # that 3.12 is the ONLY supported python. It never was. The package's own
+    # `requires-python` says >=3.10, and the suite is measured green on 3.11,
+    # 3.12 and 3.13 (93/93 on each, 2026-12-09).
     #
-    # This backend's image is Debian 13 (trixie), whose system python is
-    # 3.13.5. There is no 3.12 in the image and no way to add one from a
-    # step (no apt, no sudo, no docker). So the number moves and the
-    # assertion stays: the suites are 198 tests and all 198 pass on 3.13.5
-    # (measured 2026-09-22 inside ci.sif), and if the image is rebuilt onto
-    # a different python this gate says so instead of quietly testing it.
+    # So the floor is READ FROM requires-python rather than typed here, which is
+    # what stops this file from being a second, drifting copy of the claim. A
+    # bump in pyproject.toml moves the gate; an interpreter below the floor
+    # fails the gate instead of quietly changing what the suites exercise.
     #
-    # The 3.12 pin now exists nowhere -- .github/workflows/python.yml was
-    # retired in 1efca71f. See the issue linked from the PR that added this
-    # file for whether 3.12 should go back into the image.
-    python3 -c 'import sys; assert sys.version_info[:2] == (3, 13), sys.version'
+    # The image is Debian 13 (trixie) with system python 3.13.5, above the
+    # floor, so this passes today. It fails loudly if the image is rebuilt onto
+    # an interpreter older than the package claims to support.
+    python3 - <<'PY'
+import pathlib, re, sys
+
+text = pathlib.Path("packages/autospec_context_monitor/pyproject.toml").read_text()
+m = re.search(r'requires-python\s*=\s*["\']>=\s*(\d+)\.(\d+)["\']', text)
+if m is None:
+    raise SystemExit(
+        "cannot read requires-python from "
+        "packages/autospec_context_monitor/pyproject.toml -- the floor this "
+        "gate asserts is undeclared, so nothing can say what is supported"
+    )
+floor = (int(m.group(1)), int(m.group(2)))
+if sys.version_info[:2] < floor:
+    raise SystemExit(
+        f"python {sys.version.split()[0]} is below the declared floor "
+        f">={floor[0]}.{floor[1]}"
+    )
+print(f"python {sys.version.split()[0]} satisfies requires-python >="
+      f"{floor[0]}.{floor[1]}")
+PY
     python3 --version
 
     # A venv with pinned-by-name test deps, as TeamCity did, rather than the
