@@ -251,21 +251,39 @@ pub fn coverage_verdict(assertions: &[WireAssertion]) -> Coverage {
 ///
 /// A file under a fixture data directory is committed data, never a test:
 /// scanning it would flag every recorded fixture as an inline payload.
-/// Beyond that, a test is a file named `*_test.*`, `test_*`, `*.test.*` or
-/// `*.spec.*`, or any file under a `test`/`tests`/`spec` directory.
+/// Beyond that, a test is a file whose name carries a `test` or `spec` label
+/// (`*_test.*`, `test_*`, `*.test.*`, `*.spec.*`, and the plural forms), or any
+/// file under a `test`/`tests`/`spec` directory.
+///
+/// The name is parsed into its dot-separated labels and compared, not searched
+/// for a spelling. `name.contains(".test.")` reads a file named `slots.tests.ts`
+/// as production code, because that literal substring is not present — and an
+/// unclassified test file gets scanned for inline payloads, which is the failure
+/// this classifier exists to prevent.
 pub fn is_test_source(path: &str) -> bool {
     if has_fixture_dir_component(path) {
         return false;
     }
     let name = file_name(path);
-    if name.contains("_test.") || name.contains(".test.") || name.contains(".spec.") {
+    if name.starts_with("test_") {
         return true;
     }
-    if name.starts_with("test_") {
+    if name.ends_with("_test") || has_test_label(&name) {
         return true;
     }
     path.split('/')
         .any(|part| part == "test" || part == "tests" || part == "spec")
+}
+
+/// True when any dot-separated label of `name` is `test`, `tests`, `spec` or
+/// `specs`, or when the name ends in a `_test`/`_spec` suffix.
+///
+/// `name` is expected to be lower-cased by `file_name`. Comparing labels keeps
+/// `latest.rs` and `prospect.rs` out, which a substring search keeps out only
+/// by accident of the spelling asked for.
+fn has_test_label(name: &str) -> bool {
+    name.split(['.', '_', '-'])
+        .any(|label| matches!(label, "test" | "tests" | "spec" | "specs"))
 }
 
 /// True when the file both reads as a test by path and carries Rust's
