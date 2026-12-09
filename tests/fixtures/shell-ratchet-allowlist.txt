@@ -1123,7 +1123,8 @@ tests/install-implementer-precommit.bats 112
 tests/install-rollover.bats 107
 tests/install/fleet-install.bats 51
 tests/install/project-board-install.bats 163
-tests/install/test_autospec_bin_path.sh 199
+tests/install/test_autospec_bin_path.sh 207
+tests/install/test_bin_path_target_dir.bats 69
 tests/install/test_bootstrap_dependencies.sh 113
 tests/install/test_claude_md_merge.sh 27
 tests/install/test_codex_check.sh 36
