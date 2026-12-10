@@ -294,12 +294,23 @@ These are deliberate gaps, not oversights. Each has an issue.
   rather than failing the build. Getting a token to the step needs the agent
   environment (`ci-agent.sbatch` stages `GITHUB_TOKEN` for the git credential);
   Woodpecker secrets do not reach steps on this backend.
-- **`python-suites` runs on 3.13, not 3.12.** TeamCity asserted
-  `sys.version_info[:2] == (3, 12)` against its Ubuntu 24.04 agent. This image
-  is Debian 13 and has only 3.13.5, and a step cannot install another
-  interpreter. The assertion is kept and the number moved, so an image rebuild
-  onto a different python fails loudly instead of silently changing what the
-  suites exercise.
+- **`python-suites` asserts a floor read from the package, not a pinned
+  version.** TeamCity asserted `sys.version_info[:2] == (3, 12)`. That equality
+  asserted something that was never true: that 3.12 is the only supported
+  python. The package's own `requires-python` is `>=3.10`, and the suite is
+  measured green on 3.11, 3.12 and 3.13.
+
+  `gate_python_suites` now reads the floor out of
+  `packages/autospec_context_monitor/pyproject.toml` and fails if the
+  interpreter is below it. The number lives in one place, so an image bump that
+  moves under the declared floor fails the gate rather than quietly changing
+  what the suites exercise. A `pyproject.toml` that stops declaring
+  `requires-python` also fails the gate, rather than the assertion silently
+  losing its source.
+
+  **Supported range: python 3.10 and up**, as declared in that file. Only 3.13
+  is exercised in CI, because that is the image's system python and a step
+  cannot install another interpreter.
 - **No gate runs `shellcheck`.** It is in the image as of 2026-09-22, but none
   of the seven TeamCity configurations used it — the two that lint shell run
   `bash -n` and stop there. Adding it would be a new check arriving under cover

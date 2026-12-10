@@ -428,6 +428,35 @@ fn a_test_that_names_a_recorded_fixture_is_skipped_wholesale() {
 }
 
 #[test]
+fn test_source_detection_matches_the_conventions_the_docstring_promises() {
+    // `*.test.*` and `*.spec.*` in the docstring mean "the dot-separated label
+    // is test or spec", but the implementation matched the literal substrings
+    // `.test.` and `.spec.`. A name whose label is plural, or which ends at the
+    // extension, therefore read as NOT a test — and an unclassified test file is
+    // scanned for inline payloads, which is the failure the classifier exists to
+    // prevent. The path form is the domain primitive here: split the name on the
+    // separator and compare labels, rather than search for a spelling.
+    for path in [
+        "src/server/slots.tests.ts",
+        "src/server/slots.specs.ts",
+        "src/server/slots.test",
+        "src/server/slots.spec",
+        "src/server/e2e_test.rs",
+        "src/server/SLOT_TEST.go",
+    ] {
+        assert!(is_test_source(path), "{path} must read as a test");
+    }
+    // The same label rule must not turn an ordinary word into a test.
+    for path in [
+        "src/server/latest.ts",
+        "src/server/prospect.rs",
+        "src/server/request.spec helper",
+    ] {
+        assert!(!is_test_source(path), "{path} must not read as a test");
+    }
+}
+
+#[test]
 fn test_source_detection_covers_the_common_naming_conventions() {
     for path in [
         "internal/proxy/slots_test.go",
