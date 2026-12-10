@@ -113,28 +113,18 @@ fn row(file_type: FileType) -> &'static [&'static str] {
 /// by their basename before any extension, because a `Dockerfile` or a CI file
 /// carries no extension to read.
 pub fn classify_file_type(path: &str) -> FileType {
-    // The .github/workflows/ directory is canonical for CI gate files.
-    if path.to_ascii_lowercase().contains("/.github/workflows/") {
+    // The .github/workflows/ directory is canonical for CI gate files. Matched
+    // on path segments, not on the substring "/.github/workflows/": a
+    // repo-root workflow has no leading slash, so the substring test missed
+    // every file at the top level and the name table below had to catch
+    // `ci.yml` by accident (#4686).
+    if is_workflow_dir(path) {
         return FileType::Workflow;
     }
-    // A well-known file name (or a name with a build-variant suffix, e.g.
-    // `Dockerfile.prod`) beats its extension, because the definition carries no
+    // A well-known name beats its extension, because the definition carries no
     // meaningful extension to read. Decided on the basename.
-    let lower = file_name_of(path).to_ascii_lowercase();
-    if lower == "dockerfile" || lower.starts_with("dockerfile.") {
-        return FileType::Containerfile;
-    }
-    if lower == "containerfile" || lower.starts_with("containerfile.") {
-        return FileType::Containerfile;
-    }
-    if lower == "docker-compose.yml" || lower == "docker-compose.yaml" {
-        return FileType::Config;
-    }
-    if lower == "ci.yml" || lower == "ci.yaml" {
-        return FileType::Workflow;
-    }
-    if lower == "makefile" || lower == "justfile" {
-        return FileType::Other;
+    if let Some(kind) = well_known_file_type(file_name_of(path)) {
+        return kind;
     }
 
     match extension_of(path) {
@@ -146,6 +136,67 @@ pub fn classify_file_type(path: &str) -> FileType {
         Some("yaml") | Some("yml") => FileType::Config,
         Some("json") | Some("toml") | Some("ini") | Some("conf") | Some("cfg") => FileType::Config,
         _ => FileType::Other,
+    }
+}
+
+/// True when any path segment pair is `.github` followed by `workflows`.
+fn is_workflow_dir(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower
+        .split('/')
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|pair| pair[0] == ".github" && pair[1] == "workflows")
+}
+
+/// The well-known names, keyed on the lower-cased basename.
+///
+/// This is the table the ladder used to be: seven arms that all began with
+/// `lower ==`, so the repeated-structure rule saw one shape five times
+/// (#4686). A name is now a row.
+///
+/// Order does not matter here — the keys are distinct — but the build-variant
+/// suffixes are matched separately below, because `Dockerfile.prod` is not a
+/// key and must not become one.
+const WELL_KNOWN_FILE_TYPES: &[(&str, FileType)] = &[
+    ("dockerfile", FileType::Containerfile),
+    ("containerfile", FileType::Containerfile),
+    ("docker-compose.yml", FileType::Config),
+    ("docker-compose.yaml", FileType::Config),
+    ("ci.yml", FileType::Workflow),
+    ("ci.yaml", FileType::Workflow),
+    ("makefile", FileType::Other),
+    ("justfile", FileType::Other),
+];
+
+/// The stem before the first dot of a basename, lower-cased.
+///
+/// `Dockerfile.prod` yields `dockerfile`; `ci.yml` yields `ci`.
+fn basename_stem(path: &str) -> String {
+    file_name_of(path)
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// A well-known definition name, including a build-variant suffix.
+///
+/// The ladder accepted `dockerfile` and `dockerfile.<anything>`; the stem
+/// covers both, and the stem is only consulted for the two names that carry a
+/// variant, so `ci.txt` does not become a Workflow.
+fn well_known_file_type(name: &str) -> Option<FileType> {
+    let lower = name.to_ascii_lowercase();
+    if let Some(kind) = WELL_KNOWN_FILE_TYPES
+        .iter()
+        .find(|(key, _)| *key == lower)
+        .map(|(_, kind)| *kind)
+    {
+        return Some(kind);
+    }
+    match basename_stem(name).as_str() {
+        "dockerfile" | "containerfile" => Some(FileType::Containerfile),
+        _ => None,
     }
 }
 
