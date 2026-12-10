@@ -403,17 +403,25 @@ has_proper_rep_library() {
 # paren depth, and remembers the innermost assert/report call that is still open.
 substring_candidate_lines() {
     local file="$1" lang="$2"
-    local pattern
+    # `literal_re` requires a string argument, which is what makes this a
+    # substring check rather than any `.contains` call.
+    local literal_re candidate_re
     case "$lang" in
-        python)     pattern='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
-        javascript) pattern='[.](includes|indexof|startswith|endswith)[[:space:]]*[(]' ;;
-        go)         pattern='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
-        java)       pattern='[.]contains[[:space:]]*[(]' ;;
-        scala)      pattern='[.]contains[[:space:]]*[(]' ;;
-        rust)       pattern='[.]contains[[:space:]]*[(]' ;;
+        python)     literal_re='\bin (name|s|x|input|text|target)\b'; candidate_re='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
+        javascript) literal_re='\.(includes|indexOf|startsWith|endsWith)\('; candidate_re='[.](includes|indexof|startswith|endswith)[[:space:]]*[(]' ;;
+        go)         literal_re='\bcontains\(.*"[^"]+"\)|strings\.Contains'; candidate_re='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
+        java)       literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
+        scala)      literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
+        rust)       literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
         *)          return 0 ;;
     esac
-    awk -v candidate_re="$pattern" '
+    # The patterns travel through the environment, not `awk -v`: -v interprets
+    # backslash escapes, so `\.contains\(` would arrive as `.contains(` and
+    # silently lose the escaping that makes the dot literal.
+    # The body reads them as ENVIRON[...]: a bare name is an unset awk variable,
+    # which is the empty regex, and `x ~ ""` matches every line.
+    BF_LITERAL_RE="$literal_re" BF_CANDIDATE_RE="$candidate_re" \
+    awk '
         function is_evidence(text) {
             if (text ~ /(^|[^[:alnum:]_])assert[[:space:]]+/) return 1
             if (text ~ /(^|[^[:alnum:]_])([[:alnum:]_]*assert[[:alnum:]_]*|expect[[:alnum:]_]*|[[:alnum:]_]*snapshot[[:alnum:]_]*)([[:space:]]*\(|[[:space:]]*!)/) return 1
@@ -421,6 +429,25 @@ substring_candidate_lines() {
             if (text ~ /(console|log|logger)\.(log|debug|info|warn|error|trace)[[:space:]]*\(/) return 1
             if (text ~ /system\.(out|err)\.print(ln)?[[:space:]]*\(/) return 1
             return 0
+        }
+        function advance_depth(lower) {
+            for (i = 1; i <= length(lower); i++) {
+                c = substr(lower, i, 1)
+                if (c == "(" || c == "{") {
+                    depth++
+                    window = substr(lower, 1, i)
+                    sub(/^.*;/, "", window)
+                    if (is_evidence(window)) enclosing = window
+                } else if (c == ")" || c == "}") {
+                    if (depth > 0) {
+                        depth--
+                        # Leaving a call closes whatever it held open.
+                        if (depth == 0) enclosing = ""
+                    }
+                } else if (c == ";" && depth == 0) {
+                    enclosing = ""
+                }
+            }
         }
         {
             text = $0
@@ -438,7 +465,7 @@ substring_candidate_lines() {
                 next
             }
 
-            candidate_at = match(lower, candidate_re)
+            candidate_at = match(lower, ENVIRON["BF_CANDIDATE_RE"])
             if (candidate_at > 0) {
                 owner = substr(lower, 1, candidate_at - 1)
                 # Drop text already closed by a semicolon so an unrelated earlier
@@ -463,36 +490,24 @@ substring_candidate_lines() {
 
                 if (evidence || in_test) {
                     enclosing = is_evidence(owner) ? owner : enclosing
+                    advance_depth(lower)
                     next
                 }
 
-                print NR ":" text
+                # Only a check that passes a string literal is a substring check.
+                # Range and set membership — `(1..=12).contains(&month)`,
+                # `CORE_EVENT_TYPES.contains(&event_type)` — are not the shape
+                # this rule is about. Tested here rather than up front because
+                # every line, candidate or not, still has to advance the depth.
+                if (lower ~ ENVIRON["BF_LITERAL_RE"]) print NR ":" text
             }
 
             # Advance the running depth over the whole line and keep the
             # innermost assert/report call that is still unclosed, so a
             # candidate on a following line knows what encloses it. Depth must
             # accumulate across lines: `assert!(` on one line is still open on
-            # the next, which is the whole point. A statement terminated by a
-            # semicolon closes everything, so depth and the carried call reset
-            # there.
-            for (i = 1; i <= length(lower); i++) {
-                c = substr(lower, i, 1)
-                if (c == "(" || c == "{") {
-                    depth++
-                    window = substr(lower, 1, i)
-                    sub(/^.*;/, "", window)
-                    if (is_evidence(window)) enclosing = window
-                } else if (c == ")" || c == "}") {
-                    if (depth > 0) {
-                        depth--
-                        # Leaving a call closes whatever it held open.
-                        if (depth == 0) enclosing = ""
-                    }
-                } else if (c == ";" && depth == 0) {
-                    enclosing = ""
-                }
-            }
+            # the next, which is the whole point.
+            advance_depth(lower)
         }
     ' "$file" 2>/dev/null || true
 }
