@@ -48,6 +48,15 @@ project_sync_catalog_issue() {
 
 mkdir -p "$(dirname "$VERDICT_FILE")"
 
+# The verdict describes the tree as it is now, so it starts empty. `emit_finding`
+# appends, and nothing else in this script clears the file, so a second run
+# would otherwise leave the first run's rows in place — a finding whose file has
+# since been fixed still reads as open, and the per-rule counts grow with every
+# run without any new signal. Truncating here is the one place that can be right:
+# a sweep that dies partway through leaves a partial verdict either way, and a
+# stale verdict is worse than a short one because nothing marks it as stale.
+: > "$VERDICT_FILE"
+
 SWEEP_TMP="$(mktemp -d)"
 OPEN_ISSUES="$SWEEP_TMP/open-issues.json"
 CLOSED_ISSUES="$SWEEP_TMP/closed-issues.json"
@@ -407,9 +416,14 @@ substring_candidate_lines() {
     # substring check rather than any `.contains` call.
     local literal_re candidate_re
     case "$lang" in
-        python)     literal_re='\bin (name|s|x|input|text|target)\b'; candidate_re='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
+        # The word boundaries are spelled with the same character classes the
+        # candidate patterns use, not `\b`. The awk on a macOS host does not
+        # implement `\b`; the escape makes the entire regex match nothing rather
+        # than raising, so the rule silently stops reporting. `(^|[^[:alnum:]_])`
+        # and `([^[:alnum:]_]|$)` mean the same thing on every awk.
+        python)     literal_re='(^|[^[:alnum:]_])in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)'; candidate_re='[[:space:]]in[[:space:]]+(name|s|x|input|text|target)([^[:alnum:]_]|$)' ;;
         javascript) literal_re='\.(includes|indexOf|startsWith|endsWith)\('; candidate_re='[.](includes|indexof|startswith|endswith)[[:space:]]*[(]' ;;
-        go)         literal_re='\bcontains\(.*"[^"]+"\)|strings\.Contains'; candidate_re='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
+        go)         literal_re='(^|[^[:alnum:]_])contains\([^"]*"[^"]+"\)|strings[.]Contains'; candidate_re='(^|[^[:alnum:]_])(strings[.])?contains[[:space:]]*[(]' ;;
         java)       literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
         scala)      literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
         rust)       literal_re='\.contains\("[^"]+"\)'; candidate_re='[.]contains[[:space:]]*[(]' ;;
@@ -868,18 +882,98 @@ scan_file() {
     scan_file_repeated_structure "$file" "$lang"
 }
 
+# A finding is only actionable against a path the repository owns. `find` walks
+# the working tree, so it also reaches anything unpacked into the checkout for a
+# local purpose — a vendored dependency, an extracted archive, a scratch
+# directory — and files issues against paths that exist in no commit. That is not
+# hypothetical: a Python package unpacked into a scratch directory produced 117
+# issues against 80 files that are not in the repository (2026-12-12).
+#
+# The ignore list cannot cover this by enumeration; there is no end to the
+# directory names a local unpacking might use. Tracked-ness is the property that
+# actually distinguishes them, so ask git rather than guessing. A file git knows
+# about is in scope; anything else is somebody's working state.
+#
+# Only the tracked set is in scope, with no `--others`. The sweep's stated job is
+# to catch patterns in already-merged code, and a path git does not track is not
+# merged code — it is a working copy. Adding `--others --exclude-standard` would
+# admit any untracked file that .gitignore happens not to name, which is exactly
+# the unpacked-directory case this is meant to refuse. A file that has been added
+# but not yet committed is picked up on the next sweep after it lands.
+# `ext_pattern` is a `find` argument list, e.g. `-name *.rs -o -name *.tsx`.
+# The git branch needs the same intent as glob suffixes, which are read out of
+# the `-name` terms rather than passed through: `-name` is find's flag and has no
+# meaning to a shell pattern match.
+ext_suffixes_from_find_args() {
+    local args="$1" suffix
+    local -a out=()
+    # shellcheck disable=SC2206
+    local -a words=( $args )
+    for ((i = 0; i < ${#words[@]}; i++)); do
+        case "${words[$i]}" in
+            -name)
+                i=$((i + 1))
+                suffix="${words[$i]}"
+                [ -n "$suffix" ] && out+=("*$suffix")
+                ;;
+            -o)
+                ;;
+        esac
+    done
+    printf '%s\n' "${out[@]}"
+}
+
 scan_lang() {
     local lang="$1" ext_pattern="$2"
-    # shellcheck disable=SC2086
-    find "$REPO_DIR" -type f \( $ext_pattern \) \
-        ! -path '*/node_modules/*' \
-        ! -path '*/.git/*' \
-        ! -path '*/.test-tmp/*' \
-        ! -path '*/dist/*' \
-        2>/dev/null \
-        | while read -r f; do
-            scan_file "$f" "$lang"
-          done
+    # The list goes to a file, not a variable: `$(...)` discards NUL bytes, so
+    # capturing a `-z` list into a shell variable silently concatenates every
+    # path into one line and the loop below sees a single non-existent file.
+    local in_scope_file
+    in_scope_file="$SWEEP_TMP/scan-scope.$lang"
+    git -C "$REPO_DIR" ls-files -z --cached \
+        > "$in_scope_file" 2>/dev/null || : > "$in_scope_file"
+    if [ ! -s "$in_scope_file" ]; then
+        # Not a git checkout, or git is unavailable. Fall back to the tree walk
+        # with the historical ignores rather than scanning nothing: a sweep that
+        # reports nothing is indistinguishable from a sweep that did not run.
+        # shellcheck disable=SC2086
+        find "$REPO_DIR" -type f \( $ext_pattern \) \
+            ! -path '*/node_modules/*' \
+            ! -path '*/.git/*' \
+            ! -path '*/.test-tmp/*' \
+            ! -path '*/dist/*' \
+            2>/dev/null \
+            | while read -r f; do
+                scan_file "$f" "$lang"
+              done
+        return 0
+    fi
+
+    # The NUL-separated list is matched with a case expression rather than grep:
+    # a path is a literal string here, and a regex match would treat `[` or `.`
+    # in a real filename as metacharacters.
+    local suffixes
+    suffixes="$(ext_suffixes_from_find_args "$ext_pattern")"
+    if [ -z "$suffixes" ]; then
+        return 0
+    fi
+
+    local f
+    while IFS= read -r -d '' f; do
+        local matched=0 s
+        # Unquoted on purpose: `$s` is a glob (`*.rs`) and has to pattern-match.
+        # shellcheck disable=SC2254
+        while IFS= read -r s; do
+            [ -n "$s" ] || continue
+            # shellcheck disable=SC2254
+            case "$f" in
+                $s) matched=1; break ;;
+            esac
+        done <<< "$suffixes"
+        if [ "$matched" -eq 1 ]; then
+            scan_file "$REPO_DIR/$f" "$lang"
+        fi
+    done < "$in_scope_file"
 }
 
 # Order matters: lang-tag → find ext pattern.

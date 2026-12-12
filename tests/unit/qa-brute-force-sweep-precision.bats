@@ -300,3 +300,155 @@ RUST
     [ "$status" -eq 0 ]
     [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 0 ]
 }
+
+# The sweep walks the working tree with `find`, so an untracked scratch
+# directory inside the repo is scanned like source and filed against GitHub.
+# That is how 117 issues came to be opened against a Python package unpacked
+# into a temporary directory (2026-12-12): none of those paths exist in the
+# repository. Only tracked files are the repository's business.
+@test "an untracked scratch directory is not scanned" {
+    # The shape the sweep's python rule matches: a literal on the left, the
+    # domain name on the right of `in`. Written the other way round (`name in
+    # (...)`) it matches nothing and this test would pass for the wrong reason.
+    scratch_py='
+import rdkit
+
+
+def classify(name, s, x):
+    if "alpha" in name:
+        return 1
+    if "beta" in s:
+        return 2
+    if "gamma" in x:
+        return 3
+    return 0
+'
+
+    mkdir -p "$REPO_FIXTURE/.scratch/vendor" "$REPO_FIXTURE/src"
+    printf '%s' "$scratch_py" > "$REPO_FIXTURE/.scratch/vendor/unrelated.py"
+    printf '%s' "$scratch_py" > "$REPO_FIXTURE/src/tracked.py"
+
+    # The tracked file has to be tracked for the scope question to be testable;
+    # an empty tracked set falls back to the working-tree walk.
+    git -C "$REPO_FIXTURE" add src/tracked.py
+    git -C "$REPO_FIXTURE" -c user.email=t@t -c user.name=t commit -qm fixture
+
+    run_sweep
+
+    [ "$status" -eq 0 ]
+    # Exactly one finding, and it names the tracked file — not the scratch copy.
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+    [ "$(jq -sr '[.[] | select(.rule_id == "STRING_MATCH_DOMAIN_LOGIC")][0].file' "$VERDICT")" = "src/tracked.py" ]
+}
+
+@test "a tracked file is still scanned" {
+    # The same fixture the existing "trailing same-line warnings" test uses, so
+    # this pins the other half of the change: excluding untracked content must
+    # not exclude the repository's own files.
+    cat > "$REPO_FIXTURE/src/classify.rs" <<'RUST'
+use serde::Deserialize;
+
+fn classify(value: &str) -> u8 {
+    if value.contains("alpha") { return 1; }
+    if value.contains("beta") { return 2; }
+    if value.contains("gamma") { return 3; }
+    0
+}
+RUST
+    git -C "$REPO_FIXTURE" add -A
+
+    run_sweep
+
+    [ "$status" -eq 0 ]
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+}
+
+@test "a second sweep does not accumulate the first run's findings" {
+    cat > "$REPO_FIXTURE/src/classify.rs" <<'RUST'
+use serde::Deserialize;
+
+fn classify(value: &str) -> u8 {
+    if value.contains("alpha") { return 1; }
+    if value.contains("beta") { return 2; }
+    if value.contains("gamma") { return 3; }
+    0
+}
+RUST
+
+    # Both runs share one verdict file; nothing clears it between them. The
+    # helper below deliberately does NOT `rm` the file, because clearing it in
+    # the test would hide the very accumulation being asserted against.
+    sweep() {
+        run env PATH="$BIN_DIR:$PATH" REPO_DIR="$REPO_FIXTURE" VERDICT_FILE="$VERDICT" bash "$SWEEP"
+    }
+
+    sweep
+    [ "$status" -eq 0 ]
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+
+    sweep
+    [ "$status" -eq 0 ]
+    # The verdict describes the current tree, so a re-run replaces it rather
+    # than appending a second copy of every finding. Accumulating turns the
+    # artifact into a log of every past run: a finding whose file has since
+    # been fixed still reads as open, and repeated runs inflate the counts
+    # without any new signal.
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+    [ "$(jq -s 'length' "$VERDICT")" -eq 1 ]
+}
+
+# `literal_re` is the gate that decides a candidate is a substring check rather
+# than set membership, and two of its patterns are written with `\b`. The awk on
+# a macOS host (one-true-awk, `awk version 20200816`) does not implement `\b`:
+# the escape makes the whole regex match nothing, silently. `candidate_re` uses
+# `[[:space:]]` and `[[:alnum:]_]`, so candidates are found and then every one of
+# them is discarded at the gate. The python and go string-match rules therefore
+# never fire on this platform, and a rule that reports nothing looks exactly like
+# a rule with nothing to report.
+@test "the python string-match rule fires without GNU awk" {
+    cat > "$REPO_FIXTURE/src/rules.py" <<'PY'
+import rdkit
+
+
+def classify(name, s, x):
+    if "alpha" in name:
+        return 1
+    if "beta" in s:
+        return 2
+    if "gamma" in x:
+        return 3
+    return 0
+PY
+
+    run_sweep
+
+    [ "$status" -eq 0 ]
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+}
+
+@test "the go string-match rule fires without GNU awk" {
+    cat > "$REPO_FIXTURE/src/rules.go" <<'GO'
+package main
+
+import "net/url"
+
+func classify(kind, host, path string) int {
+    if strings.Contains(kind, "alpha") {
+        return 1
+    }
+    if strings.Contains(host, "beta") {
+        return 2
+    }
+    if strings.Contains(path, "gamma") {
+        return 3
+    }
+    _ = url.Parse
+    return 0
+}
+GO
+
+    run_sweep
+
+    [ "$status" -eq 0 ]
+    [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
+}
