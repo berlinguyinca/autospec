@@ -392,6 +392,32 @@ fn is_word_start(prefix: &str) -> bool {
 /// reference (`closes#288` is a directive). For the URL form the whole URL
 /// token is consumed, so `issues/288` and `issues/2883` are told apart by
 /// the digit guard.
+/// Does `candidate` begin with a decimal number equal to `issue_number`?
+///
+/// `split_number` takes the leading digit run, and because it counts digits
+/// from the start of the string the run it returns is always maximal — the text
+/// after it can never begin with a digit. An earlier version of this function
+/// carried a `!tail_after.starts_with(is_ascii_digit)` guard for exactly that
+/// case; it could never fire. It was removed rather than left as dead code,
+/// and the behaviour is unchanged: a longer number simply fails the equality
+/// test, which is the check that was always doing the work.
+///
+/// Every reference form below ends in this same check, which is why it is one
+/// function and not three copies.
+fn names_issue(candidate: &str, issue_number: u64) -> bool {
+    split_number(candidate)
+        .is_some_and(|(digits, _)| digits.parse::<u64>().is_ok_and(|n| n == issue_number))
+}
+
+/// Decimal and hexadecimal spellings of `#`, as a numeric character reference.
+/// All denote the same character, so all are reference forms.
+///
+/// There is no uppercase `X23;` entry. `directives_in_line` lower-cases the
+/// line before it calls this function, so an uppercase spelling arrives here
+/// already lower-cased; the fourth entry a previous version carried could never
+/// match. Removing it is behaviour-preserving and mutation-verified.
+const HASH_ENTITIES: [&str; 3] = ["35;", "23;", "x23;"];
+
 fn reference_after(line: &str, from: usize, issue_number: u64) -> Option<ReferenceForm> {
     let rest = &line[from..];
     let n_ws = rest.len() - rest.trim_start_matches(|c: char| c.is_whitespace()).len();
@@ -399,31 +425,18 @@ fn reference_after(line: &str, from: usize, issue_number: u64) -> Option<Referen
 
     // Bare: #N
     if let Some(tail) = after_ws.strip_prefix('#') {
-        if let Some((digits, tail_after)) = split_number(tail) {
-            if digits.parse::<u64>().is_ok_and(|n| n == issue_number)
-                && !tail_after.starts_with(|c: char| c.is_ascii_digit())
-            {
-                return Some(ReferenceForm::Bare);
-            }
+        if names_issue(tail, issue_number) {
+            return Some(ReferenceForm::Bare);
         }
     }
 
     // Escaped: &#35;N, &#23;N (both are decimal '#'), or &#x23;N (hex '#').
-    // The entity number is terminated by ';' — the tail after it is what the
-    // digit guard must check.
+    // The entity is terminated by ';' and the tail after it is what the number
+    // check reads.
     if let Some(entity) = after_ws.strip_prefix("&#") {
-        let tail = entity
-            .strip_prefix("35;")
-            .or_else(|| entity.strip_prefix("23;"))
-            .or_else(|| entity.strip_prefix("x23;"))
-            .or_else(|| entity.strip_prefix("X23;"));
-        if let Some(tail) = tail {
-            if let Some((digits, tail_after)) = split_number(tail) {
-                if digits.parse::<u64>().is_ok_and(|n| n == issue_number)
-                    && !tail_after.starts_with(|c: char| c.is_ascii_digit())
-                {
-                    return Some(ReferenceForm::Escaped);
-                }
+        if let Some(tail) = HASH_ENTITIES.iter().find_map(|e| entity.strip_prefix(*e)) {
+            if names_issue(tail, issue_number) {
+                return Some(ReferenceForm::Escaped);
             }
         }
     }
@@ -439,13 +452,8 @@ fn reference_after(line: &str, from: usize, issue_number: u64) -> Option<Referen
             .unwrap_or("");
         let tl = token.to_ascii_lowercase();
         if let Some(pos) = tl.find("/issues/") {
-            let after = &tl[pos + "/issues/".len()..];
-            if let Some((digits, tail_after)) = split_number(after) {
-                if digits.parse::<u64>().is_ok_and(|n| n == issue_number)
-                    && !tail_after.starts_with(|c: char| c.is_ascii_digit())
-                {
-                    return Some(ReferenceForm::Url);
-                }
+            if names_issue(&tl[pos + "/issues/".len()..], issue_number) {
+                return Some(ReferenceForm::Url);
             }
         }
     }

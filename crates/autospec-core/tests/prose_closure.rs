@@ -156,6 +156,55 @@ fn escaped_entity_requires_strict_semicolon_and_matching_number() {
     );
 }
 
+/// A number LONGER than the one asked for must not match it. This is the check
+/// people reach for a trailing-digit guard to implement; in fact it is just the
+/// equality test, because the digit run is maximal and `2881` parses to 2881.
+/// Pinned here because it looks like it needs the guard and does not.
+#[test]
+fn a_longer_number_does_not_match_the_shorter_one() {
+    assert!(find_closure_directives("closed #2881", 288).is_empty());
+    assert!(find_closure_directives("closed &#35;2881", 288).is_empty());
+    assert!(find_closure_directives("closed https://github.com/o/r/issues/2881", 288).is_empty());
+    // ...and the exact number does match in all three forms.
+    assert!(!find_closure_directives("closed #288", 288).is_empty());
+    assert!(!find_closure_directives("closed &#35;288", 288).is_empty());
+}
+
+/// A digit run followed by a NON-digit is still a match: `#288x` names issue
+/// 288 and then some text. This is the boundary the equality test does not
+/// cover, and it is what the removed guard was pretending to handle.
+#[test]
+fn a_number_followed_by_text_still_matches() {
+    assert!(!find_closure_directives("closed #288x", 288).is_empty());
+    assert!(!find_closure_directives("closed #288.", 288).is_empty());
+}
+
+/// The URL branch requires the scheme immediately after the verb, so the token
+/// split matters when the URL is the last thing on the line and ends with a
+/// closing paren: `closed https://…/issues/288)` must still name 288.
+#[test]
+fn url_followed_by_a_closing_paren_is_recognised() {
+    let directives = find_closure_directives("closed https://github.com/o/r/issues/288)", 288);
+    assert_eq!(
+        directives.first().map(|d| d.form),
+        Some(ReferenceForm::Url),
+        "a trailing paren does not defeat the URL form"
+    );
+}
+
+/// The three escape prefixes are distinct spellings of '#'. Each must be
+/// present: dropping any one silently loses that form.
+#[test]
+fn each_hash_entity_spelling_is_recognised() {
+    for body in ["closed &#35;288", "closed &#23;288", "closed &#x23;288"] {
+        assert_eq!(
+            find_closure_directives(body, 288).first().map(|d| d.form),
+            Some(ReferenceForm::Escaped),
+            "body {body:?}"
+        );
+    }
+}
+
 #[test]
 fn url_reference_is_issue_specific() {
     // A URL to a different issue is not a directive for 288.
