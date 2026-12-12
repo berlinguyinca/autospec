@@ -190,13 +190,12 @@ pub(super) fn run_apply(plan: &ConvertPlan) -> Result<(), CommandFailure> {
                 counters.skipped += 1;
                 progress::finished(patch.issue, "skipped: base unverifiable");
             }
-            ApplyResult::Archived => {
-                counters.skipped += 1;
-                archived += 1;
-                progress::finished(patch.issue, "archived");
-            }
             ApplyResult::Delivered => {
                 counters.delivered += 1;
+                // The patch file is archived on the way out, so the archived
+                // count still rises here — the old `Archived` result carried it
+                // separately, and that variant is gone (#4675).
+                archived += 1;
                 progress::finished(patch.issue, "delivered");
             }
             ApplyResult::Invalidated => {
