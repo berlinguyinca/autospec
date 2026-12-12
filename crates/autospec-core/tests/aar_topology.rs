@@ -96,6 +96,44 @@ fn ui_work_adds_a_ui_evaluator() {
     assert!(select_topology(&ui).contains(AgentRole::UiEvaluator));
 }
 
+/// The two arms of the UI rule are OR-ed, so each must be tested on its own:
+/// a single case that sets both cannot tell whether the predicate needs both.
+#[test]
+fn vision_work_adds_a_ui_evaluator_without_being_ui_classified() {
+    let mut vision = classification(Complexity::Medium, Risk::Low, TaskClass::Feature);
+    vision.requires_vision = true;
+
+    assert!(select_topology(&vision).contains(AgentRole::UiEvaluator));
+}
+
+/// Migration escalates on class alone, at any complexity below High.
+#[test]
+fn migration_adds_a_planner_and_coordinator_at_low_complexity() {
+    let topology = select_topology(&classification(
+        Complexity::Low,
+        Risk::Low,
+        TaskClass::Migration,
+    ));
+
+    assert!(topology.contains(AgentRole::Planner));
+    assert!(topology.contains(AgentRole::Coordinator));
+}
+
+#[test]
+fn research_runs_explorer_plus_planner() {
+    let mut classification = classification(Complexity::Trivial, Risk::Low, TaskClass::Research);
+    // Trivial+low short-circuits before the ladder, so research must be tested
+    // above it: this is the path that actually reaches the research rule.
+    classification.complexity = Complexity::Medium;
+    let topology = select_topology(&classification);
+    assert!(topology.contains(AgentRole::Explorer));
+    assert!(topology.contains(AgentRole::Planner));
+    assert!(topology
+        .reasons
+        .iter()
+        .any(|r| r == "research runs explorer plus planner"));
+}
+
 #[test]
 fn handoffs_default_to_structured_summaries_not_transcripts() {
     let topology = select_topology(&classification(
