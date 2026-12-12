@@ -115,18 +115,79 @@ impl AgentTopology {
 }
 
 /// Choose single- or multi-agent execution for one classified unit.
+/// One escalation step: a predicate over the classification, the roles it adds
+/// or removes, and the reason recorded for it.
+///
+/// `select_topology` used to be seven consecutive `if` blocks, each spelling out
+/// the same three steps in the same order — mutate the role set, push a reason,
+/// done. The sweep reported that as REPEATED_STRUCTURE (issue #4697), and the
+/// repetition was real: the shape carried no information the table does not, and
+/// adding a step meant copying a block rather than adding a row.
+struct TopologyRule {
+    applies: fn(&TaskClassification) -> bool,
+    /// `(add, remove)` — removals are applied first so a rule can replace a role.
+    add: &'static [AgentRole],
+    remove: &'static [AgentRole],
+    reason: &'static str,
+}
+
+/// The escalation ladder, in the order it is applied.
+///
+/// Order matters and is part of the contract: `Docs` removes the implementer
+/// before any role is added, and the trivial/low-risk short circuit below runs
+/// before the reviewer is added.
+const TOPOLOGY_RULES: &[TopologyRule] = &[
+    TopologyRule {
+        applies: |c: &TaskClassification| c.complexity >= Complexity::Medium,
+        add: &[AgentRole::Explorer, AgentRole::Tester],
+        remove: &[],
+        reason: "explorer and tester added at medium complexity or above",
+    },
+    TopologyRule {
+        applies: |c: &TaskClassification| {
+            c.complexity >= Complexity::High || c.task_class == TaskClass::Migration
+        },
+        add: &[AgentRole::Planner, AgentRole::Coordinator],
+        remove: &[],
+        reason: "planner and coordinator added for high-complexity or migration work",
+    },
+    TopologyRule {
+        applies: |c: &TaskClassification| c.risk >= Risk::Critical,
+        add: &[AgentRole::SecurityReviewer],
+        remove: &[],
+        reason: "security reviewer added at critical risk",
+    },
+    TopologyRule {
+        applies: |c: &TaskClassification| c.requires_vision || c.task_class == TaskClass::Ui,
+        add: &[AgentRole::UiEvaluator],
+        remove: &[],
+        reason: "UI evaluator added for vision or UI work",
+    },
+    TopologyRule {
+        applies: |c: &TaskClassification| c.task_class == TaskClass::Research,
+        add: &[AgentRole::Explorer, AgentRole::Planner],
+        remove: &[],
+        reason: "research runs explorer plus planner",
+    },
+];
+
 pub fn select_topology(classification: &TaskClassification) -> AgentTopology {
     let mut roles: BTreeSet<AgentRole> = BTreeSet::new();
     let mut reasons = Vec::new();
 
     roles.insert(AgentRole::Implementer);
 
+    // Docs work replaces the implementer. This runs before the single-agent
+    // short circuit because it changes what the short circuit would return.
     if classification.task_class == TaskClass::Docs {
         roles.remove(&AgentRole::Implementer);
         roles.insert(AgentRole::DocumentationWriter);
         reasons.push("documentation writer replaces implementer for docs work".to_string());
     }
 
+    // Trivial complexity at low risk runs a single agent: the reviewer is not
+    // added and the escalation ladder is skipped entirely. This is a short
+    // circuit, not a rule — a rule would still push its reason on the way past.
     if classification.complexity <= Complexity::Trivial && classification.risk == Risk::Low {
         reasons.push("single agent: trivial complexity and low risk".to_string());
         return AgentTopology {
@@ -140,36 +201,16 @@ pub fn select_topology(classification: &TaskClassification) -> AgentTopology {
     roles.insert(AgentRole::Reviewer);
     reasons.push("independent reviewer required above trivial complexity".to_string());
 
-    if classification.complexity >= Complexity::Medium {
-        roles.insert(AgentRole::Explorer);
-        roles.insert(AgentRole::Tester);
-        reasons.push("explorer and tester added at medium complexity or above".to_string());
-    }
-
-    if classification.complexity >= Complexity::High
-        || classification.task_class == TaskClass::Migration
-    {
-        roles.insert(AgentRole::Planner);
-        roles.insert(AgentRole::Coordinator);
-        reasons.push(
-            "planner and coordinator added for high-complexity or migration work".to_string(),
-        );
-    }
-
-    if classification.risk >= Risk::Critical {
-        roles.insert(AgentRole::SecurityReviewer);
-        reasons.push("security reviewer added at critical risk".to_string());
-    }
-
-    if classification.requires_vision || classification.task_class == TaskClass::Ui {
-        roles.insert(AgentRole::UiEvaluator);
-        reasons.push("UI evaluator added for vision or UI work".to_string());
-    }
-
-    if classification.task_class == TaskClass::Research {
-        roles.insert(AgentRole::Explorer);
-        roles.insert(AgentRole::Planner);
-        reasons.push("research runs explorer plus planner".to_string());
+    for rule in TOPOLOGY_RULES {
+        if (rule.applies)(classification) {
+            for role in rule.remove {
+                roles.remove(role);
+            }
+            for role in rule.add {
+                roles.insert(*role);
+            }
+            reasons.push(rule.reason.to_string());
+        }
     }
 
     let roles: Vec<AgentRole> = roles.into_iter().collect();
