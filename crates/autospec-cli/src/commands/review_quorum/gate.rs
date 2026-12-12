@@ -83,7 +83,16 @@ pub fn read_opinion(text: &str) -> Result<Opinion, String> {
         .ok_or("the top level of the config is not a mapping")?;
     let mut op = Opinion::default();
     let entries: Vec<_> = map.find_all_entries_by_key("review_quorum").collect();
-    op.stated = !entries.is_empty() || text.contains("review_quorum");
+    // `stated` means the source carries the KEY. It used to be
+    // `!entries.is_empty() || text.contains("review_quorum")`, which folded in a
+    // raw substring test over the whole file: a comment, a value, or a nested
+    // key under something else all counted as the operator stating a policy.
+    //
+    // The substring is not redundant with the key test — it answers a different
+    // question — and the assume-the-worst rule below is what handles a mention
+    // that is not a key. Keeping both meant two places decided the same thing by
+    // different means, and only their agreement kept the opt-out path closed.
+    op.stated = !entries.is_empty();
     if entries.len() > 1 {
         op.required = true;
     }
@@ -121,8 +130,11 @@ pub fn read_opinion(text: &str) -> Result<Opinion, String> {
             }
         }
     }
-    // A lenient parser can read garbage as "no such key": if the name is in the text but not
-    // a key we found, assume the worst.
+    // A lenient parser can read garbage as "no such key": if the name is in the
+    // text but not a key we found, assume the worst. This is the only place a
+    // stray mention is handled, and it makes the source `required` — so a mention
+    // can never reach the opt-out branch in `verify`, which needs `!required`.
+    // Pinned by `a_mention_that_is_not_a_key_is_required_not_opted_out`.
     if entries.is_empty() && text.contains("review_quorum") {
         op.required = true;
     }
@@ -165,19 +177,105 @@ pub fn default_state_root() -> Result<PathBuf, String> {
         })
 }
 
+/// Why something the gate needed could not be determined.
+///
+/// The distinction used to be re-derived after the fact by testing message text:
+/// a `transient` closure asked whether a reason *contained* `"cannot run gh"` or
+/// started with `"default branch config of "`. That inverts the information — the
+/// code knows at the failure whether `gh` could not be reached or the operator
+/// refused the merge, and then throws the answer away and reconstructs it from
+/// prose. A reworded message silently changes the retry decision, and a message
+/// that happens to contain one of those phrases classifies as a transport
+/// failure when it is a policy refusal.
+///
+/// The class is now decided once, where the failure happens, and carried with the
+/// problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureClass {
+    /// The check could not be performed: `gh` did not run, the forge did not
+    /// answer, a file could not be opened. Retrying may succeed, so the gate
+    /// reports `retry` rather than a verdict.
+    Transport,
+    /// The check ran and the answer is no: a malformed config, a missing report,
+    /// a stale attestation. Retrying changes nothing.
+    Policy,
+}
+
+/// A problem with a trusted source, classified at the point it was found.
+#[derive(Debug, Clone)]
+pub struct SourceProblem {
+    pub class: FailureClass,
+    pub message: String,
+}
+
+impl SourceProblem {
+    fn transport(message: impl Into<String>) -> Self {
+        Self {
+            class: FailureClass::Transport,
+            message: message.into(),
+        }
+    }
+
+    fn policy(message: impl Into<String>) -> Self {
+        Self {
+            class: FailureClass::Policy,
+            message: message.into(),
+        }
+    }
+
+    /// Whether a retry could plausibly clear this problem.
+    fn is_transient(&self) -> bool {
+        self.class == FailureClass::Transport
+    }
+
+    /// Whether a reason already covers this situation. Compared on the whole
+    /// message rather than on a phrase found inside it, so a reason that merely
+    /// mentions the same words does not suppress a different problem.
+    fn covers(&self, other: &Self) -> bool {
+        self.message == other.message
+    }
+}
+
+impl PartialEq for SourceProblem {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+    }
+}
+
+impl std::fmt::Display for SourceProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// The wire format of a reason is its message and nothing else. The class is
+/// internal: a caller reading `reasons` from the JSON sees the same array of
+/// strings it always did, and cannot branch on the class by parsing prose.
+impl serde::Serialize for SourceProblem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.message)
+    }
+}
+
 enum Source {
     /// No such source (or no file in it): it has no opinion.
     Absent,
     Text(String),
-    /// It exists but cannot be read: treated as "required".
-    Unreadable(String),
+    /// It exists but cannot be read: treated as "required". The class says
+    /// whether a retry could clear it.
+    Unreadable(SourceProblem),
 }
 
 fn read_operator(path: &Path) -> Source {
     match fs::read_to_string(path) {
         Ok(text) => Source::Text(text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Source::Absent,
-        Err(e) => Source::Unreadable(format!("operator config {}: {e}", path.display())),
+        // An unreadable operator config is a local file problem, not a forge
+        // outage: retrying will not make it readable.
+        Err(e) => Source::Unreadable(SourceProblem::policy(format!(
+            "operator config {}: {e}",
+            path.display()
+        ))),
     }
 }
 
@@ -221,8 +319,9 @@ pub enum Base {
         name: String,
         gh: Gh,
     },
-    /// The base cannot be established: treated as "required".
-    Unavailable(String),
+    /// The base cannot be established: treated as "required", with the class
+    /// saying whether a retry could clear it.
+    Unavailable(SourceProblem),
 }
 
 /// `OWNER/REPO` or `HOST/OWNER/REPO` (the forms `gh --repo` accepts).
@@ -253,10 +352,12 @@ pub fn base_for(repo: Option<&str>, gh: &Gh) -> Base {
             name,
             gh: gh.clone(),
         },
-        Some(Err(e)) => Base::Unavailable(e),
-        None => Base::Unavailable(
+        // A malformed `--repo` is a caller error; retrying the same argument
+        // will not make it parse.
+        Some(Err(e)) => Base::Unavailable(SourceProblem::policy(e)),
+        None => Base::Unavailable(SourceProblem::policy(
             "cannot fetch the default branch's config: pass --repo OWNER/REPO".to_string(),
-        ),
+        )),
     }
 }
 
@@ -278,7 +379,8 @@ fn gh_api(gh: &Gh, host: &str, path: &str, raw: bool) -> Result<std::process::Ou
 fn read_base(base: &Base) -> Source {
     let (host, owner, name, gh) = match base {
         Base::None => return Source::Absent,
-        Base::Unavailable(why) => return Source::Unreadable(why.clone()),
+        // `Base::Unavailable` is already classified by `base_for`; carry it.
+        Base::Unavailable(problem) => return Source::Unreadable(problem.clone()),
         Base::Forge {
             host,
             owner,
@@ -289,24 +391,37 @@ fn read_base(base: &Base) -> Source {
     let file = format!("repos/{owner}/{name}/contents/.autospec/autospec.yml");
     let out = match gh_api(gh, host, &file, true) {
         Ok(out) => out,
-        Err(e) => return Source::Unreadable(format!("default branch config: {e}")),
+        // `gh_api` fails only when the process could not be run, which is a
+        // transport failure by construction.
+        Err(e) => return Source::Unreadable(SourceProblem::transport(format!("default branch config: {e}"))),
     };
     if out.status.success() {
         return Source::Text(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    // `gh` reports the HTTP status on stderr. A 404 is the one status that
+    // carries an answer: the file is not there. Everything else means the
+    // request did not complete — a 502 gateway error, a 403 rate limit, a 5xx —
+    // and those are outages a retry can clear, not refusals.
+    //
+    // Reading the status here is the classification decision, and it is made
+    // once. Downstream code used to re-derive it from the message text, which is
+    // how a reworded error could flip the gate from "retry" to "refused".
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if stderr.contains("HTTP 404") {
         return match gh_api(gh, host, &format!("repos/{owner}/{name}"), false) {
             Ok(repo) if repo.status.success() => Source::Absent,
-            _ => Source::Unreadable(format!(
+            // The file is absent and the repository cannot be confirmed
+            // readable, so absence cannot be established. Nothing about the
+            // answer is retryable: the repository is not readable, full stop.
+            _ => Source::Unreadable(SourceProblem::policy(format!(
                 "default branch config: {owner}/{name} is not readable from the forge"
-            )),
+            ))),
         };
     }
-    Source::Unreadable(format!(
+    Source::Unreadable(SourceProblem::transport(format!(
         "default branch config of {owner}/{name}: {}",
         stderr.trim()
-    ))
+    )))
 }
 
 /// Validate and read an attestation key: absolute, a regular file (not a link), mode 0600 or
@@ -394,7 +509,7 @@ pub struct Trusted {
     pub key_file: Option<String>,
     pub max_age: u64,
     pub herdr_enabled: bool,
-    pub problems: Vec<String>,
+    pub problems: Vec<SourceProblem>,
     pub operator_config: Option<PathBuf>,
     /// At least one trusted source has a `review_quorum` key (so a policy is stated).
     pub stated: bool,
@@ -425,9 +540,9 @@ pub fn trusted(root: &Path, operator: Option<&Path>, base: &Base) -> Trusted {
     for (name, source) in sources {
         let text = match source {
             Source::Absent => continue,
-            Source::Unreadable(why) => {
+            Source::Unreadable(problem) => {
                 out.required = true;
-                out.problems.push(why);
+                out.problems.push(problem);
                 continue;
             }
             Source::Text(t) => t,
@@ -452,7 +567,11 @@ pub fn trusted(root: &Path, operator: Option<&Path>, base: &Base) -> Trusted {
             }
             Err(why) => {
                 out.required = true;
-                out.problems.push(format!("{name} config: {why}"));
+                // A config the parser rejects is a policy answer: the file is
+                // there and was read, and the answer is that it does not state a
+                // usable policy.
+                out.problems
+                    .push(SourceProblem::policy(format!("{name} config: {why}")));
             }
         }
     }
@@ -479,7 +598,7 @@ pub fn evaluated_now() -> u64 {
     now_secs()
 }
 
-fn live_pr(root: &Path, pr: &str, repo: Option<&str>, gh: &Gh) -> Result<(String, String), String> {
+fn live_pr(root: &Path, pr: &str, repo: Option<&str>, gh: &Gh) -> Result<(String, String), SourceProblem> {
     let mut cmd = gh_cmd(gh);
     cmd.args(["pr", "view", pr, "--json", "headRefOid,url"]);
     match repo {
@@ -487,28 +606,40 @@ fn live_pr(root: &Path, pr: &str, repo: Option<&str>, gh: &Gh) -> Result<(String
         Some(repo) => cmd.current_dir("/").args(["--repo", repo]),
         None => cmd.current_dir(root),
     };
-    let out = cmd.output().map_err(|e| format!("cannot run gh: {e}"))?;
+    // Each failure is classified here, where the code knows what happened. The
+    // old arrangement returned a bare `String` and re-classified it downstream by
+    // testing whether the message contained "cannot run gh" or "gh pr view
+    // failed" — so the retry decision depended on the wording, and a reworded
+    // error silently changed whether the gate said "retry" or "refused".
+    let out = cmd
+        .output()
+        .map_err(|e| SourceProblem::transport(format!("cannot run gh: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
+        // `gh` ran and answered with a failure, which is a transport failure:
+        // the PR may well satisfy the quorum and the forge just did not say.
+        return Err(SourceProblem::transport(format!(
             "gh pr view failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        )));
     }
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("gh answered invalid JSON: {e}"))?;
+    // `gh` answered, so it is reachable: an unparseable answer is a refusal, not
+    // an outage, and retrying the same call gets the same unparseable answer.
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+        SourceProblem::policy(format!("gh answered invalid JSON: {e}"))
+    })?;
     let head = value["headRefOid"]
         .as_str()
         .and_then(canonical_commit)
-        .ok_or("gh did not return a full head sha")?;
+        .ok_or_else(|| SourceProblem::policy("gh did not return a full head sha"))?;
     let url = url::Url::parse(value["url"].as_str().unwrap_or(""))
-        .map_err(|e| format!("gh returned no PR url: {e}"))?;
+        .map_err(|e| SourceProblem::policy(format!("gh returned no PR url: {e}")))?;
     let segments: Vec<&str> = url
         .path_segments()
         .map(Iterator::collect)
         .unwrap_or_default();
     let (Some(host), [owner, name, "pull", number, ..]) = (url.host_str(), segments.as_slice())
     else {
-        return Err("gh returned an unexpected PR url".to_string());
+        return Err(SourceProblem::policy("gh returned an unexpected PR url"));
     };
     Ok((
         head,
@@ -546,13 +677,17 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
     let base = base_for(args.repo.as_deref(), &args.gh);
     let trusted = trusted(&root, args.operator_config.as_deref(), &base);
     let required = args.force_required || trusted.required || (args.strict && !trusted.stated);
-    let mut reasons: Vec<String> = trusted.problems.clone();
+    let mut reasons: Vec<SourceProblem> = trusted.problems.clone();
     if args.strict && !trusted.stated && trusted.problems.is_empty() {
-        reasons.push("no trusted config states a review_quorum policy (set review_quorum.required: false in the operator config to opt out)".to_string());
+        // No source stated a policy. That is the operator's to fix, not a
+        // transport failure a retry would clear.
+        reasons.push(SourceProblem::policy(
+            "no trusted config states a review_quorum policy (set review_quorum.required: false in the operator config to opt out)",
+        ));
     }
     // The live head is read ONCE here and is what the report is bound to and what the merge
     // must be pinned to (`gh pr merge --match-head-commit`).
-    let live_res: Option<Result<(String, String), String>> =
+    let live_res: Option<Result<(String, String), SourceProblem>> =
         (!args.pr.is_empty()).then(|| live_pr(&root, &args.pr, args.repo.as_deref(), &args.gh));
     let mut warnings: Vec<String> = Vec::new();
     let report_path = args
@@ -571,21 +706,21 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
         _ if opted_out => None,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if required {
-                reasons.push(
+                reasons.push(SourceProblem::policy(
                     "review quorum is required but review-quorum.json is missing".to_string(),
-                );
+                ));
             }
             None
         }
         Err(e) => {
-            reasons.push(format!("review-quorum.json is unreadable: {e}"));
+            reasons.push(SourceProblem::policy(format!("review-quorum.json is unreadable: {e}")));
             None
         }
         Ok(meta) if !meta.file_type().is_file() => {
-            reasons.push(
+            reasons.push(SourceProblem::policy(
                 "review-quorum.json must be a regular file (not a symlink or directory)"
                     .to_string(),
-            );
+            ));
             None
         }
         Ok(_) => {
@@ -593,7 +728,7 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
                 .map(|real| real.starts_with(&root))
                 .unwrap_or(false);
             if !inside {
-                reasons.push("review-quorum.json must resolve inside the repository".to_string());
+                reasons.push(SourceProblem::policy("review-quorum.json must resolve inside the repository".to_string()));
                 None
             } else {
                 match fs::read_to_string(&report_path) {
@@ -601,16 +736,16 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
                         Ok(v) if v.as_object().is_some_and(|o| !o.is_empty()) => Some(v),
                         Ok(_) => {
                             reasons
-                                .push("review-quorum.json is empty or not an object".to_string());
+                                .push(SourceProblem::policy("review-quorum.json is empty or not an object".to_string()));
                             None
                         }
                         Err(e) => {
-                            reasons.push(format!("review-quorum.json is malformed: {e}"));
+                            reasons.push(SourceProblem::policy(format!("review-quorum.json is malformed: {e}")));
                             None
                         }
                     },
                     Err(e) => {
-                        reasons.push(format!("review-quorum.json is unreadable: {e}"));
+                        reasons.push(SourceProblem::policy(format!("review-quorum.json is unreadable: {e}")));
                         None
                     }
                 }
@@ -623,54 +758,54 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
         let ours = report["source"].as_str() == Some(REPORT_SOURCE);
         report_head = report["head"].as_str().and_then(canonical_commit);
         if !matches!(verdict, "pass" | "pass_with_warnings") {
-            reasons.push(format!(
+            reasons.push(SourceProblem::policy(format!(
                 "review quorum verdict is {}",
                 if verdict.is_empty() {
                     "missing"
                 } else {
                     verdict
                 }
-            ));
+            )));
         }
         if report["blocking_findings"]
             .as_array()
             .is_some_and(|b| !b.is_empty())
         {
-            reasons.push("blocking specialist finding".to_string());
+            reasons.push(SourceProblem::policy("blocking specialist finding".to_string()));
         }
         if required || ours {
             if !ours {
-                reasons.push(
+                reasons.push(SourceProblem::policy(
                     "required review quorum report is not from the head-bound evaluator"
                         .to_string(),
-                );
+                ));
             }
             if report["promotion_ready"].as_bool() != Some(true) || verdict != "pass" {
-                reasons.push("report is not a head-bound pass".to_string());
+                reasons.push(SourceProblem::policy("report is not a head-bound pass".to_string()));
             }
             // freshness
             match report["evaluated_at"].as_u64() {
-                None => reasons.push("report has no evaluated_at".to_string()),
+                None => reasons.push(SourceProblem::policy("report has no evaluated_at".to_string())),
                 Some(at) => {
                     let now = now_secs();
                     if at > now + MAX_FUTURE_SKEW_SECONDS {
-                        reasons.push("report evaluated_at is in the future".to_string());
+                        reasons.push(SourceProblem::policy("report evaluated_at is in the future".to_string()));
                     } else if now.saturating_sub(at) > trusted.max_age {
-                        reasons.push(format!(
+                        reasons.push(SourceProblem::policy(format!(
                             "report is older than max_report_age_seconds ({})",
                             trusted.max_age
-                        ));
+                        )));
                     }
                 }
             }
             // origin
             if args.strict && trusted.key_file.is_none() && !trusted.herdr_enabled {
-                reasons.push("a required review quorum needs origin proof: set review_quorum.attestation_key_file (or enable herdr) in a trusted config".to_string());
+                reasons.push(SourceProblem::policy("a required review quorum needs origin proof: set review_quorum.attestation_key_file (or enable herdr) in a trusted config".to_string()));
             }
             if let Some(key_file) = &trusted.key_file {
                 origin = "attested";
                 match load_attestation_key(key_file, Some(&root)) {
-                    Err(e) => reasons.push(e),
+                    Err(e) => reasons.push(SourceProblem::policy(e)),
                     Ok(key) => {
                         let expected = report_attestation_message(
                             report["target_id"].as_str().unwrap_or(""),
@@ -682,9 +817,9 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
                         let mac = hmac_sha256_hex(&key, &expected);
                         let got = report["hmac"].as_str().unwrap_or("").to_ascii_lowercase();
                         if !constant_time_eq(&mac, &got) {
-                            reasons.push(
+                            reasons.push(SourceProblem::policy(
                                 "report attestation (hmac) is missing or invalid".to_string(),
-                            );
+                            ));
                         }
                     }
                 }
@@ -694,30 +829,37 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
             }
             // binding to the live PR
             match &live_res {
-                None => reasons.push("no --pr: cannot bind the report to a PR head".to_string()),
+                None => reasons.push(SourceProblem::policy("no --pr: cannot bind the report to a PR head".to_string())),
                 Some(live_res) => {
                     match live_res.clone() {
-                    Err(e) => reasons.push(format!("cannot verify the live PR head: {e}")),
+                    Err(e) => {
+                        // Keep the class of the underlying failure: a gh outage is
+                        // retryable, an unparseable answer is not.
+                        reasons.push(SourceProblem {
+                            class: e.class,
+                            message: format!("cannot verify the live PR head: {}", e.message),
+                        });
+                    }
                     Ok((head, target)) => {
                         if report_head.as_deref() != Some(head.as_str()) {
-                            reasons.push(format!(
+                            reasons.push(SourceProblem::policy(format!(
                                 "report head {} is not the live PR head {head}",
                                 report_head.as_deref().unwrap_or("<none>")
-                            ));
+                            )));
                         }
                         if let Some(expect) = &args.expect_head {
                             if canonical_commit(expect).as_deref() != Some(head.as_str()) {
-                                reasons.push(format!(
+                                reasons.push(SourceProblem::policy(format!(
                                     "live PR head {head} is not the expected head {expect}"
-                                ));
+                                )));
                             }
                         }
                         let report_target = report["target_id"].as_str().and_then(canonical_target);
                         if report_target.as_deref() != Some(target.as_str()) {
-                            reasons.push(format!(
+                            reasons.push(SourceProblem::policy(format!(
                                 "report target {} is not {target}",
                                 report_target.as_deref().unwrap_or("<none>")
-                            ));
+                            )));
                         }
                         live_head = Some(head);
                         // Herdr, at verify time: a later `blocked` for this head is seen here.
@@ -744,17 +886,20 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
     if args.strict {
         // Even with no report (quorum not required) the merge needs the live head to pin to.
         match &live_res {
-            None => reasons.push("no --pr: cannot read the live PR head".to_string()),
-            Some(Err(e)) if !reasons.iter().any(|r| r.contains("live PR head")) => {
-                reasons.push(format!("cannot verify the live PR head: {e}"));
+            None => reasons.push(SourceProblem::policy("no --pr: cannot read the live PR head".to_string())),
+            Some(Err(e)) if !reasons.iter().any(|r| r.covers(&e)) => {
+                reasons.push(SourceProblem {
+                    class: e.class,
+                    message: format!("cannot verify the live PR head: {}", e.message),
+                });
             }
             Some(Ok((head, _))) => {
                 if let Some(expect) = &args.expect_head {
                     let msg = format!("live PR head {head} is not the expected head {expect}");
                     if canonical_commit(expect).as_deref() != Some(head.as_str())
-                        && !reasons.contains(&msg)
+                        && !reasons.iter().any(|r| r.message == msg)
                     {
-                        reasons.push(msg);
+                        reasons.push(SourceProblem::policy(msg));
                     }
                 }
                 live_head = Some(head.clone());
@@ -765,21 +910,20 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
         live_head = live_res.and_then(Result::ok).map(|(head, _)| head);
     }
     let ok = reasons.is_empty();
-    // "could not determine" (a gh/transport failure) is distinct from "refused by policy"
-    let transient = |r: &str| {
-        r.contains("gh pr view failed")
-            || r.contains("cannot run gh")
-            || r.starts_with("default branch config of ")
-            || r.starts_with("default branch config: cannot run")
-            || r.contains("live Herdr check failed")
-    };
     // Retry when every reason is a transport failure, or when the only trusted-source problems
     // are transport failures and nothing readable demands the quorum: the remaining reasons
     // (no report, no key) are then just the fail-closed default for an unreadable forge.
+    //
+    // The class was previously re-derived here from message text — five substring
+    // tests over the reason strings — which meant the decision depended on how a
+    // message happened to be worded. It is now read off the class each problem
+    // carries from the point it was raised.
     let outage_only = !trusted.problems.is_empty()
-        && trusted.problems.iter().all(|p| transient(p))
+        && trusted.problems.iter().all(SourceProblem::is_transient)
         && !trusted.explicit_required;
-    let retry = !ok && (reasons.iter().all(|r| transient(r)) || (outage_only && reasons.iter().any(|r| transient(r))));
+    let retry = !ok
+        && (reasons.iter().all(SourceProblem::is_transient)
+            || (outage_only && reasons.iter().any(SourceProblem::is_transient)));
     // The only head a caller may pin a merge to: set when, and only when, the gate passed.
     let merge_head = if ok { live_head.clone() } else { None };
     (
@@ -796,31 +940,39 @@ fn live_herdr(
     target: &str,
     live_head: Option<&str>,
     scratch: Option<&Path>,
-) -> Result<(), String> {
-    let path = trusted
-        .operator_config
-        .as_deref()
-        .ok_or("live Herdr check: no operator config")?;
-    let cfg = herdr::load_config(path).map_err(|e| format!("live Herdr check: {e}"))?;
+) -> Result<(), SourceProblem> {
+    // "Could not ask Herdr" and "Herdr answered no" are different answers and
+    // must stay distinguishable: the first is retryable, the second is a refusal.
+    // They used to be told apart downstream by testing whether the message
+    // contained "live Herdr check failed", which is a property of the wording
+    // rather than of the failure.
+    let path = trusted.operator_config.as_deref().ok_or_else(|| {
+        SourceProblem::policy("live Herdr check: no operator config".to_string())
+    })?;
+    let cfg = herdr::load_config(path)
+        .map_err(|e| SourceProblem::policy(format!("live Herdr check: {e}")))?;
     if !cfg.enabled {
         return Ok(());
     }
     let scratch = match scratch {
         Some(p) => p.to_path_buf(),
         None => default_state_root()
-            .map_err(|e| format!("live Herdr check: {e}"))?
+            .map_err(|e| SourceProblem::policy(format!("live Herdr check: {e}")))?
             .join("herdr-scratch"),
     };
-    let quorum = herdr::fetch_quorum(&cfg, &scratch, target)
-        .map_err(|e| format!("live Herdr check failed: {e}"))?;
+    // `fetch_quorum` is the network call: reaching it and failing is an outage.
+    let quorum = herdr::fetch_quorum(&cfg, &scratch, target).map_err(|e| {
+        SourceProblem::transport(format!("live Herdr check failed: {e}"))
+    })?;
     let status = quorum["status"].as_str().unwrap_or("unknown");
     let head = quorum["head"].as_str().and_then(canonical_commit);
     if status != "satisfied" || head.as_deref() != live_head {
-        return Err(format!(
+        // Herdr answered. The answer is no.
+        return Err(SourceProblem::policy(format!(
             "Herdr says the quorum is {status} at {} (live head {})",
             head.as_deref().unwrap_or("<none>"),
             live_head.unwrap_or("<none>")
-        ));
+        )));
     }
     Ok(())
 }
@@ -874,6 +1026,36 @@ mod tests {
             assert!(
                 !required(text),
                 "explicit opt-out must not be required: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mention_that_is_not_a_key_is_required_not_opted_out() {
+        // The config text can contain the word `review_quorum` without containing
+        // the key: a comment, a value, a nested key under something else. That is
+        // not an operator stating a policy, and it must never read as an opt-out.
+        //
+        // `read_opinion` reaches this through two independent paths — the `stated`
+        // flag and the assume-the-worst rule further down — and this pins that
+        // they agree: a stray mention yields `required`, whatever `stated` says.
+        for text in [
+            "# review_quorum is configured elsewhere\nherdr:\n  enabled: false\n",
+            "note: see review_quorum for details\n",
+            "other:\n  review_quorum: 1\n",
+        ] {
+            let op = read_opinion(text).unwrap_or_default();
+            assert!(
+                op.required,
+                "a stray mention must not opt out: {text:?} gave required={}",
+                op.required
+            );
+            // And it must not be able to reach the opted-out branch, which is
+            // `!required && stated`. Stating that directly rather than reasoning
+            // about it from the two flags.
+            assert!(
+                op.required || !op.stated,
+                "stray mention reached the opt-out path: {text:?}"
             );
         }
     }
