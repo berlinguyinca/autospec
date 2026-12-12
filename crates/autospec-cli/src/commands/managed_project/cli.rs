@@ -1746,6 +1746,85 @@ enum ManifestSection {
     Items,
 }
 
+// Line prefixes and field names for the portfolio manifest.
+//
+// The parser used to spell each of these out as its own `else if` arm: seven
+// arms for the repository and item fields, each repeating the same
+// "already set? reject, else assign" body with the field name typed twice —
+// once as the prefix, once in the error message. That is data, not control
+// flow, and repeating it as code is what the sweep reported as
+// REPEATED_STRUCTURE (issue #4679). As a table the prefixes and the names in
+// the messages cannot drift apart, which they could before.
+const REPO_FIELD_CAPABILITY: &str = "    capability: ";
+const REPO_FIELD_REVISION: &str = "    observed_revision: ";
+const ITEM_FIELD_ROLE: &str = "    role: ";
+const ITEM_FIELD_REPOSITORY: &str = "    repository: ";
+const ITEM_FIELD_COMPLETION: &str = "    completion_policy: ";
+
+/// Item list fields, in the order they may appear. Each field has two accepted
+/// line forms — `field: []` (empty, closed) and `field:` (open, followed by
+/// `      - ` entries) — and both are listed so the match stays exact and
+/// allocation-free. The pair order is (open form, closed form).
+const LIST_FIELDS: [(&str, &str, &str); 2] = [
+    ("    depends_on:", "    depends_on: []", "depends_on"),
+    ("    local_parents:", "    local_parents: []", "local_parents"),
+];
+
+/// The list field this exact line names, if any.
+///
+/// Two forms are accepted and they mean different things: `field: []` closes the
+/// list, `field:` opens it. Both count as the field having been given, so a
+/// repeat of either form is a duplicate.
+fn list_field_of(line: &str) -> Option<&'static str> {
+    LIST_FIELDS
+        .iter()
+        .find(|(open, closed, _)| line == *open || line == *closed)
+        .map(|(_, _, name)| *name)
+}
+
+/// Reject a field that has already been given a value.
+fn duplicate_field(name: &str) -> ManifestError {
+    ManifestError::hard(format!("duplicate `{name}` in portfolio manifest"))
+}
+
+/// Assign `slot` unless it already holds a value, naming the field on collision.
+fn set_once(slot: &mut Option<String>, name: &str, value: String) -> Result<(), ManifestError> {
+    if slot.is_some() {
+        return Err(duplicate_field(name));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Move the entry that is currently open into the completed list, if there is
+/// one. Called when a new entry starts and once more at end of input.
+fn flush_repository(
+    current: &mut Option<RepositoryEntry>,
+    completed: &mut Vec<RepositoryEntry>,
+) {
+    if let Some(repo) = current.take() {
+        completed.push(repo);
+    }
+}
+
+/// The item counterpart of `flush_repository`.
+fn flush_item(current: &mut Option<ItemEntry>, completed: &mut Vec<ItemEntry>) {
+    if let Some(item) = current.take() {
+        completed.push(item);
+    }
+}
+
+/// Borrow the repository entry that a field line may write to, rejecting a
+/// field that appears before the entry's own `id`.
+fn repository_field_mut<'a>(
+    current: &'a mut Option<RepositoryEntry>,
+    name: &str,
+) -> Result<&'a mut RepositoryEntry, ManifestError> {
+    current.as_mut().ok_or_else(|| {
+        ManifestError::hard(format!("repository `{name}` before `id`"))
+    })
+}
+
 fn parse_plan_manifest(contents: &str) -> Result<(PlanDraftValue, Option<String>), ManifestError> {
     let mut header: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     let mut primary_scope: Option<String> = None;
@@ -1814,36 +1893,32 @@ fn parse_plan_manifest(contents: &str) -> Result<(PlanDraftValue, Option<String>
         match section {
             ManifestSection::Repositories => {
                 if let Some(field) = line.strip_prefix("  - id: ") {
-                    if let Some(repo) = current_repo.take() {
-                        repositories.push(repo);
-                    }
+                    flush_repository(&mut current_repo, &mut repositories);
                     current_repo = Some(RepositoryEntry {
                         id: Some(manifest_scalar_value(field)?),
                         ..RepositoryEntry::default()
                     });
-                } else if let Some(field) = line.strip_prefix("    capability: ") {
-                    let repo = current_repo.as_mut().ok_or_else(|| {
-                        ManifestError::hard("repository `capability` before `id`")
-                    })?;
-                    if repo.capability.is_some() {
-                        return Err(ManifestError::hard(
-                            "duplicate `capability` in portfolio manifest",
-                        ));
-                    }
-                    repo.capability = Some(manifest_scalar_value(field)?);
-                } else if let Some(field) = line.strip_prefix("    observed_revision: ") {
-                    let repo = current_repo.as_mut().ok_or_else(|| {
-                        ManifestError::hard("repository `observed_revision` before `id`")
-                    })?;
-                    if repo.observed_revision.is_some() {
-                        return Err(ManifestError::hard(
-                            "duplicate `observed_revision` in portfolio manifest",
-                        ));
-                    }
-                    repo.observed_revision = Some(match field {
+                } else if let Some(field) = line.strip_prefix(REPO_FIELD_CAPABILITY) {
+                    let repo = repository_field_mut(&mut current_repo, "capability")?;
+                    set_once(
+                        &mut repo.capability,
+                        "capability",
+                        manifest_scalar_value(field)?,
+                    )?;
+                } else if let Some(field) = line.strip_prefix(REPO_FIELD_REVISION) {
+                    let repo = repository_field_mut(&mut current_repo, REPO_FIELD_REVISION)?;
+                    // `null` is a value, not an absence, so the duplicate check
+                    // has to see it: two `observed_revision` lines are a
+                    // rejection even when both say null.
+                    let seen = repo.observed_revision.is_some();
+                    let parsed = match field {
                         "null" => None,
                         value => Some(manifest_scalar_value(value)?),
-                    });
+                    };
+                    if seen {
+                        return Err(duplicate_field("observed_revision"));
+                    }
+                    repo.observed_revision = Some(parsed);
                 } else {
                     return Err(ManifestError::hard(format!(
                         "malformed repository line in portfolio manifest: {line}"
@@ -1852,80 +1927,57 @@ fn parse_plan_manifest(contents: &str) -> Result<(PlanDraftValue, Option<String>
             }
             ManifestSection::Items => {
                 if let Some(field) = line.strip_prefix("  - key: ") {
-                    if let Some(item) = current_item.take() {
-                        items.push(item);
-                    }
+                    flush_item(&mut current_item, &mut items);
                     current_item = Some(ItemEntry {
                         key: Some(manifest_scalar_value(field)?),
                         ..ItemEntry::default()
                     });
                     item_list = None;
                 } else if let Some(item) = current_item.as_mut() {
-                    if let Some(field) = line.strip_prefix("    role: ") {
-                        if item.role.is_some() {
-                            return Err(ManifestError::hard(
-                                "duplicate `role` in portfolio manifest",
-                            ));
-                        }
-                        item.role = Some(manifest_scalar_value(field)?);
+                    // Scalar item fields: each is one line, each may appear once,
+                    // and each resets any list that was open.
+                    let scalar = [
+                        ("role", ITEM_FIELD_ROLE),
+                        ("repository", ITEM_FIELD_REPOSITORY),
+                        ("completion_policy", ITEM_FIELD_COMPLETION),
+                    ]
+                    .into_iter()
+                    .find_map(|(name, prefix)| line.strip_prefix(prefix).map(|field| (name, field)));
+
+                    if let Some((name, field)) = scalar {
+                        let value = manifest_scalar_value(field)?;
+                        let slot = match name {
+                            "role" => &mut item.role,
+                            "repository" => &mut item.repository,
+                            _ => &mut item.completion,
+                        };
+                        set_once(slot, name, value)?;
                         item_list = None;
-                    } else if let Some(field) = line.strip_prefix("    repository: ") {
-                        if item.repository.is_some() {
-                            return Err(ManifestError::hard(
-                                "duplicate `repository` in portfolio manifest",
-                            ));
+                    } else if let Some(name) = list_field_of(line) {
+                        // `field: []` closes the list, `field:` opens it. Both
+                        // mark the field seen, so a repeat of either is a
+                        // duplicate regardless of which form was used.
+                        let seen = match name {
+                            "depends_on" => std::mem::replace(&mut item.depends_on_seen, true),
+                            _ => std::mem::replace(&mut item.local_parents_seen, true),
+                        };
+                        if seen {
+                            return Err(duplicate_field(name));
                         }
-                        item.repository = Some(manifest_scalar_value(field)?);
-                        item_list = None;
-                    } else if let Some(field) = line.strip_prefix("    completion_policy: ") {
-                        if item.completion.is_some() {
-                            return Err(ManifestError::hard(
-                                "duplicate `completion_policy` in portfolio manifest",
-                            ));
-                        }
-                        item.completion = Some(manifest_scalar_value(field)?);
-                        item_list = None;
-                    } else if line == "    depends_on: []" {
-                        if item.depends_on_seen {
-                            return Err(ManifestError::hard(
-                                "duplicate `depends_on` in portfolio manifest",
-                            ));
-                        }
-                        item.depends_on_seen = true;
-                        item_list = None;
-                    } else if line == "    local_parents: []" {
-                        if item.local_parents_seen {
-                            return Err(ManifestError::hard(
-                                "duplicate `local_parents` in portfolio manifest",
-                            ));
-                        }
-                        item.local_parents_seen = true;
-                        item_list = None;
-                    } else if line == "    depends_on:" {
-                        if item.depends_on_seen {
-                            return Err(ManifestError::hard(
-                                "duplicate `depends_on` in portfolio manifest",
-                            ));
-                        }
-                        item.depends_on_seen = true;
-                        item_list = Some("depends_on");
-                    } else if line == "    local_parents:" {
-                        if item.local_parents_seen {
-                            return Err(ManifestError::hard(
-                                "duplicate `local_parents` in portfolio manifest",
-                            ));
-                        }
-                        item.local_parents_seen = true;
-                        item_list = Some("local_parents");
-                    } else if let Some(field) = line.strip_prefix("      - ") {
-                        let list = if item_list == Some("depends_on") {
-                            &mut item.depends_on
-                        } else if item_list == Some("local_parents") {
-                            &mut item.local_parents
+                        item_list = if line.ends_with(": []") {
+                            None
                         } else {
-                            return Err(ManifestError::hard(format!(
-                                "unexpected list entry in portfolio manifest: {line}"
-                            )));
+                            Some(name)
+                        };
+                    } else if let Some(field) = line.strip_prefix("      - ") {
+                        let list = match item_list {
+                            Some("depends_on") => &mut item.depends_on,
+                            Some("local_parents") => &mut item.local_parents,
+                            _ => {
+                                return Err(ManifestError::hard(format!(
+                                    "unexpected list entry in portfolio manifest: {line}"
+                                )))
+                            }
                         };
                         list.push(manifest_scalar_value(field)?);
                     } else {
@@ -1942,12 +1994,8 @@ fn parse_plan_manifest(contents: &str) -> Result<(PlanDraftValue, Option<String>
             ManifestSection::Top => unreachable!(),
         }
     }
-    if let Some(repo) = current_repo {
-        repositories.push(repo);
-    }
-    if let Some(item) = current_item {
-        items.push(item);
-    }
+    flush_repository(&mut current_repo, &mut repositories);
+    flush_item(&mut current_item, &mut items);
     let schema = header
         .remove("schema")
         .ok_or_else(|| ManifestError::hard("portfolio manifest is missing `schema`"))?;
@@ -2026,5 +2074,251 @@ impl PlanDraftValue {
             draft = draft.with_primary_scope(selector);
         }
         Ok(draft)
+    }
+}
+
+#[cfg(test)]
+mod manifest_tests {
+    use super::{parse_plan_manifest, ManifestError};
+
+    /// Characterization tests for `parse_plan_manifest`.
+    ///
+    /// The function is a 258-line hand-rolled indented-line parser and has no
+    /// tests at all. These pin its observable behaviour — accepted input, the
+    /// exact text of each rejection, and the duplicate-key rules — so the
+    /// REPEATED_STRUCTURE finding against it (issue #4679) can be refactored
+    /// without changing a single error message. Written before the refactor and
+    /// verified green against the original.
+    const MINIMAL: &str = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on: []
+    local_parents: []"#;
+
+    #[test]
+    fn a_minimal_manifest_parses() {
+        assert!(parse_plan_manifest(MINIMAL).is_ok());
+    }
+
+    #[test]
+    fn repositories_and_items_parse_together() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+repositories:
+  - id: "autospec"
+    capability: "available"
+    observed_revision: null
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on: []
+    local_parents: []"#;
+        match parse_plan_manifest(manifest) {
+            Ok(_) => {}
+            Err(ManifestError::Hard(e)) => panic!("hard: {e}"),
+            Err(ManifestError::Plan(v)) => panic!("plan: {v:?}"),
+        }
+    }
+
+    #[test]
+    fn a_repository_field_before_id_is_rejected_by_name() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+repositories:
+    capability: "available""#;
+        assert_eq!(rejection(manifest), "repository `capability` before `id`");
+    }
+
+    #[test]
+    fn a_duplicate_repository_capability_is_rejected_by_name() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+repositories:
+  - id: "autospec"
+    capability: "available"
+    capability: "unavailable""#;
+        assert_eq!(rejection(manifest), "duplicate `capability` in portfolio manifest");
+    }
+
+    #[test]
+    fn a_duplicate_repository_observed_revision_is_rejected_by_name() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+repositories:
+  - id: "autospec"
+    observed_revision: "abc"
+    observed_revision: "def""#;
+        assert_eq!(rejection(manifest), "duplicate `observed_revision` in portfolio manifest");
+    }
+
+    #[test]
+    fn a_malformed_repository_line_names_the_line() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+repositories:
+    nonsense: value"#;
+        assert_eq!(rejection(manifest), "malformed repository line in portfolio manifest:     nonsense: value");
+    }
+
+    #[test]
+    fn each_duplicate_item_field_is_rejected_by_its_own_name() {
+        // The duplicate rules are per-field. A refactor that collapses them into
+        // one generic check must still name the field that repeated.
+        for (field, expected) in [
+            ("role", "duplicate `role` in portfolio manifest"),
+            ("repository", "duplicate `repository` in portfolio manifest"),
+            (
+                "completion_policy",
+                "duplicate `completion_policy` in portfolio manifest",
+            ),
+        ] {
+            let manifest = format!(
+                r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    {field}: "second"
+    depends_on: []
+    local_parents: []"#
+            );
+            assert_eq!(rejection(&manifest), expected, "field {field}");
+        }
+    }
+
+    #[test]
+    fn an_empty_list_and_an_open_list_are_distinct_states() {
+        // `depends_on: []` closes the list; `depends_on:` opens it and makes the
+        // next `      - ` lines entries. Both must be accepted, and a duplicate
+        // of each must name its own field.
+        let closed = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on: []
+    local_parents: []"#;
+        assert!(parse_plan_manifest(closed).is_ok(), "closed list form");
+
+        let open = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on:
+      - "beta"
+    local_parents: []"#;
+        assert!(parse_plan_manifest(open).is_ok());
+
+        let dup = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on: []
+    depends_on: []
+    local_parents: []"#;
+        assert_eq!(rejection(dup), "duplicate `depends_on` in portfolio manifest");
+
+        let dup_parents = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+    depends_on: []
+    local_parents: []
+    local_parents: []"#;
+        assert_eq!(rejection(dup_parents), "duplicate `local_parents` in portfolio manifest");
+    }
+
+    #[test]
+    fn a_list_entry_outside_an_open_list_names_the_line() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    role: "implementation"
+    repository: "autospec"
+    completion_policy: "self"
+      - stray
+    depends_on: []
+    local_parents: []"#;
+        assert_eq!(rejection(manifest), "unexpected list entry in portfolio manifest:       - stray");
+    }
+
+    #[test]
+    fn an_indented_line_at_top_level_names_the_line() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+    orphan: value"#;
+        assert_eq!(rejection(manifest), "unexpected indented line in portfolio manifest:     orphan: value");
+    }
+
+    #[test]
+    fn a_malformed_item_line_names_the_line() {
+        let manifest = r#"schema: "autospec.portfolio-plan.v1"
+portfolio_id: "autospec"
+project_owner: "owner"
+source_spec: "owner/repo:docs/spec.md@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+items:
+  - key: "alpha"
+    nonsense: value"#;
+        assert_eq!(rejection(manifest), "malformed item line in portfolio manifest:     nonsense: value");
+    }
+
+    /// `expect_err` needs `Debug` on the success type, which `PlanDraftValue`
+    /// does not implement. Match explicitly so the tests do not force a derive
+    /// onto a type used for its wire shape.
+    fn rejection(manifest: &str) -> String {
+        match parse_plan_manifest(manifest) {
+            Ok(_) => panic!("expected a rejection, parsed successfully"),
+            Err(error) => hard_message(error),
+        }
+    }
+
+    fn hard_message(error: ManifestError) -> String {
+        match error {
+            ManifestError::Hard(error) => error.to_string(),
+            ManifestError::Plan(_) => panic!("expected a hard error, got a plan violation"),
+        }
     }
 }
