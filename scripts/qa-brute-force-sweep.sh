@@ -569,14 +569,13 @@ function_ranges_python() {
     ' "$file"
 }
 
-function_ranges_brace() {
-    # Generic brace-language range parser used by JS/TS, Go, Java, Scala, Rust.
-    # Finds function/method signature lines per language via `awk` keyword
-    # detection (BSD-awk compatible — no ERE capture groups), then walks
-    # `{`/`}` to find the matching close brace.
-    local file="$1" lang="$2"
-
-    awk -v lang="$lang" -v sq="'" '
+# strip_strings is shared by the brace-range parser and the branch
+# scanner. Both must agree about what a string literal is: the range
+# parser strips strings to find braces, and the branch scanner has to
+# strip them to find branches, or shell `if`s inside a Rust raw string
+# count as Rust branches (issue #4683). Kept in one place so the two
+# cannot drift.
+STRIP_STRINGS_PRELUDE=$(cat <<'STRIP_EOF'
         # Strip string and char literals from a line so `{`/`}` inside them
         # are never counted as real braces (issue #3471). Handles escaped
         # quotes (\"), single-char literals (e.g. sq{sq), Rust raw strings
@@ -604,7 +603,19 @@ function_ranges_brace() {
             _stripped = ""
             n = length(s)
             i = 1
-            if (in_string) {
+            if (in_string == 2) {
+                # Resume an open raw string and look for its closing quotes.
+                closer = "\""
+                for (k = 0; k < _open_hashes; k++) closer = closer "#"
+                pos = index(s, closer)
+                if (pos > 0) {
+                    i = pos + length(closer)
+                    _open_hashes = 0
+                } else {
+                    _stripped = out
+                    return 2
+                }
+            } else if (in_string) {
                 # Continue the open string: skip to its close, then carry on with
                 # normal scanning for the rest of the line.
                 j = i
@@ -633,9 +644,20 @@ function_ranges_brace() {
                         for (k = 0; k < hashes; k++) closer = closer "#"
                         rest = substr(s, j + 1)
                         pos = index(rest, closer)
-                        if (pos > 0) i = j + pos + length(closer)
-                        else i = n + 1
-                        continue
+                        if (pos > 0) {
+                            i = j + pos + length(closer)
+                            _open_hashes = 0
+                            continue
+                        }
+                        # The raw string continues onto the next line. Record how
+                        # many hashes close it and report state 2 so the scan can
+                        # resume. Treating it as closed here desyncs the quote
+                        # state for every later line, and the braces inside a
+                        # multi-line shell fixture then count as real ones (issue
+                        # #4683): the function range ran to end of file.
+                        _open_hashes = hashes
+                        _stripped = out
+                        return 2
                     }
                 }
                 if (c == "\"") {
@@ -678,6 +700,18 @@ function_ranges_brace() {
             _stripped = out
             return 0
         }
+STRIP_EOF
+)
+
+function_ranges_brace() {
+    # Generic brace-language range parser used by JS/TS, Go, Java, Scala, Rust.
+    # Finds function/method signature lines per language via `awk` keyword
+    # detection (BSD-awk compatible — no ERE capture groups), then walks
+    # `{`/`}` to find the matching close brace.
+    local file="$1" lang="$2"
+
+    awk -v lang="$lang" -v sq="'" "$STRIP_STRINGS_PRELUDE"'
+
         function is_sig(s,   r) {
             if (lang == "javascript") {
                 # Accept: classic `function name(`, arrow `const name = (...) =>`,
@@ -809,13 +843,21 @@ function_ranges() {
 # Output: "<max_count> <first_line>" (or "0 0" if nothing).
 dominant_branch_shape() {
     local file="$1" lang="$2" start="$3" end="$4"
-    awk -v start="$start" -v end="$end" -v lang="$lang" '
+    awk -v start="$start" -v end="$end" -v lang="$lang" -v sq="'" "$STRIP_STRINGS_PRELUDE"'
+BEGIN { _in_string = 0; _open_hashes = 0 }
         NR < start { next }
         NR > end   { exit }
         {
-            # strip leading whitespace
-            s = $0
+            # Strip string literals BEFORE looking for a branch keyword. A Rust
+            # test routinely embeds a whole shell script in a raw string, and
+            # every `if` in it is shell, not Rust. Counting those filed a
+            # REPEATED_STRUCTURE finding against a function whose real Rust
+            # branches were a handful (issue #4683): the count was taken over
+            # lines that are not the language being measured at all.
+            _in_string = strip_strings($0, _in_string)
+            s = _stripped
             sub(/^[[:space:]]+/, "", s)
+            if (s == "") next
             kw = ""
             rest = ""
             if (lang == "python") {
