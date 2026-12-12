@@ -452,3 +452,85 @@ GO
     [ "$status" -eq 0 ]
     [ "$(rule_count STRING_MATCH_DOMAIN_LOGIC)" -eq 1 ]
 }
+
+# Issue #5003: a Rust test that writes a shell script into a multi-line string
+# literal was reported as REPEATED_STRUCTURE_AS_CODE. The named function had no
+# Rust branches at all — the only `if` was inside the fixture's shell script.
+#
+# Two defects combined. `strip_strings` runs per line, so a string continued
+# across lines (the trailing `\` below) leaves the quote state desynced, and the
+# braces inside the literal get counted as real ones. Once the brace depth stops
+# returning to zero, the range parser swallows every following function into the
+# first function's range — and the branch count becomes "branches in the rest of
+# the file", which clears the >=5 threshold on any sizeable file.
+#
+# The reproducer is two functions, one branch each, plus a continued string
+# literal holding shell `if`s and doubled braces. Correct behaviour is no
+# finding, and the second function must still be seen as its own range.
+@test "a continued string literal does not merge functions into one range" {
+    cat > "$REPO_FIXTURE/src/fixtures.rs" <<'RUST'
+fn write_script(path: &std::path::Path) {
+    let body = format!("#!/bin/sh\n\
+         if [ \"$1\" = 'pr view' ]; then\n\
+         printf '%s\\n' '{{\"head\":{head}}}\n'\n\
+         exit 0\nfi\n");
+    std::fs::write(path, body).unwrap();
+}
+
+fn classify_alpha(value: &str) -> u8 {
+    if value.contains("alpha") {
+        1
+    } else {
+        0
+    }
+}
+RUST
+
+    run_sweep
+
+    [ "$status" -eq 0 ]
+    [ "$(rule_count REPEATED_STRUCTURE_AS_CODE)" -eq 0 ]
+}
+
+# The same defect seen from the range parser directly: a file whose first
+# function contains a continued string literal must still yield one range per
+# function, not one range spanning the file.
+@test "each function keeps its own range when an earlier one holds a continued literal" {
+    mkdir -p "$REPO_FIXTURE/src"
+    cat > "$REPO_FIXTURE/src/ranges.rs" <<'RUST'
+fn first() {
+    let body = "x\
+         if [ \"$1\" = a ]; then\n\
+         {{\"k\":{v}}}\n\
+         fi";
+    let _ = body;
+}
+
+fn second() {
+    let _x = 1;
+}
+
+fn third() {
+    let _y = 2;
+}
+RUST
+    git -C "$REPO_FIXTURE" add -A
+    git -C "$REPO_FIXTURE" -c user.email=t@example.com -c user.name=t commit -qm fixture
+
+    # Count ranges directly rather than through the sweep, so a failure names
+    # the parser rather than the verdict file. One entry per function is correct;
+    # a single entry spanning the file is the defect.
+    cat > "$BATS_TEST_TMPDIR/ranges.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+# Extract the parser from the sweep and run it on the fixture.
+eval "$(awk '/^function_ranges_brace\(\)/,/^}/' "$1")"
+function_ranges_brace "$2" "$3"
+SH
+
+    run bash "$BATS_TEST_TMPDIR/ranges.sh" "$SWEEP" "$REPO_FIXTURE/src/ranges.rs" rust
+
+    [ "$status" -eq 0 ]
+    # Three functions: first, second, third.
+    [ "$(printf '%s\n' "$output" | grep -c '[0-9]')" -eq 3 ]
+}
