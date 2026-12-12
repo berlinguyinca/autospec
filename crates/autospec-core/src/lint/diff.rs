@@ -78,6 +78,124 @@ fn parse_file_mode(raw: &str) -> Option<u32> {
     u32::from_str_radix(value, 8).ok()
 }
 
+/// What a diff line's prefix means to the parser, before any body runs.
+///
+/// Git decides a line's role from its prefix, so the prefixes are collected
+/// here rather than tested one `if` at a time. Two properties matter:
+///
+/// * the order of the variants **is** the order of the match, so a prefix that
+///   could match two of them resolves to the earlier one — `new file mode`
+///   must win over anything else, and `---`/`+++` metadata must not be read as
+///   content;
+/// * every variant is handled, so adding a prefix the parser needs to know
+///   about is a compile error until it is, rather than a silent fall-through to
+///   "treat it as a content line".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Header {
+    /// `diff --git a/<old> b/<new>` — starts a new file.
+    FileStart,
+    /// `new file mode <octal>` — a new file, and it declares a mode.
+    NewFileMode,
+    /// `old mode` / `new mode` — a mode change on a file that already existed.
+    ModeChange,
+    /// `Binary files ..` / `GIT binary patch` — no textual hunks follow.
+    Binary,
+    /// `@@ -o,+n @@` — starts a hunk.
+    HunkStart,
+    /// `---`, `+++`, `\ No newline` — metadata that must not become content.
+    Metadata,
+    /// Anything the parser does not recognise; kept as-is by the caller.
+    Other,
+}
+
+/// A marker in the git diff grammar, and what it means.
+///
+/// The grammar is data, so it is written as data. Each entry is one marker and
+/// the variant it denotes; `Header` decides what the parser does with it.
+#[derive(Debug, Clone, Copy)]
+struct Marker {
+    prefix: &'static str,
+    /// Set when the line matches the prefix exactly rather than starting with
+    /// it. `GIT binary patch` has no trailing content, so a prefix match would
+    /// also accept `GIT binary patch literal 123` as a binary marker.
+    exact: bool,
+    header: Header,
+}
+
+/// The markers, in match order.
+///
+/// Order is the dispatch: the first marker that matches wins. `new file mode`
+/// is listed before the mode-change markers so a new file is flagged as new as
+/// well as given its mode, and the metadata markers come after the hunk marker
+/// so `@@` is never mistaken for one.
+const HEADER_MARKERS: &[Marker] = &[
+    Marker {
+        prefix: "diff --git a/",
+        exact: false,
+        header: Header::FileStart,
+    },
+    Marker {
+        prefix: "new file mode ",
+        exact: false,
+        header: Header::NewFileMode,
+    },
+    Marker {
+        prefix: "old mode ",
+        exact: false,
+        header: Header::ModeChange,
+    },
+    Marker {
+        prefix: "new mode ",
+        exact: false,
+        header: Header::ModeChange,
+    },
+    Marker {
+        prefix: "Binary files ",
+        exact: false,
+        header: Header::Binary,
+    },
+    Marker {
+        prefix: "GIT binary patch",
+        exact: true,
+        header: Header::Binary,
+    },
+    Marker {
+        prefix: "@@ ",
+        exact: false,
+        header: Header::HunkStart,
+    },
+    Marker {
+        prefix: "--- ",
+        exact: false,
+        header: Header::Metadata,
+    },
+    Marker {
+        prefix: "+++ ",
+        exact: false,
+        header: Header::Metadata,
+    },
+    Marker {
+        prefix: "\\ No newline",
+        exact: false,
+        header: Header::Metadata,
+    },
+];
+
+/// Classify a raw diff line against [`HEADER_MARKERS`]. Pure, so the dispatch
+/// order can be read and tested on its own.
+fn classify_header(raw: &str) -> Header {
+    HEADER_MARKERS
+        .iter()
+        .find(|marker| {
+            if marker.exact {
+                raw == marker.prefix
+            } else {
+                raw.starts_with(marker.prefix)
+            }
+        })
+        .map_or(Header::Other, |marker| marker.header)
+}
+
 /// Parse the subset of unified diff syntax consumed by the lint policy.
 ///
 /// It intentionally accepts ordinary git diffs without depending on `git` or
@@ -101,50 +219,57 @@ pub fn parse_unified_diff(source: &str) -> Result<UnifiedDiff, String> {
         };
 
     for raw in source.lines() {
-        if let Some(path) = raw.strip_prefix("diff --git a/") {
-            finish_file(&mut files, &mut current_file, &mut current_hunk);
-            let (_, path) = path
-                .split_once(" b/")
-                .ok_or_else(|| format!("malformed diff header: {raw}"))?;
-            current_file = Some(DiffFile {
-                path: path.to_string(),
-                is_new: false,
-                is_binary: false,
-                mode: None,
-                hunks: Vec::new(),
-            });
-            continue;
-        }
-
-        let Some(file) = current_file.as_mut() else {
-            continue;
-        };
-
-        if raw.starts_with("new file mode ") {
-            file.is_new = true;
-            file.mode = parse_file_mode(raw);
-            continue;
-        }
-        if raw.starts_with("old mode ") || raw.starts_with("new mode ") {
-            file.mode = parse_file_mode(raw);
-            continue;
-        }
-        if raw.starts_with("Binary files ") || raw == "GIT binary patch" {
-            file.is_binary = true;
-            continue;
-        }
-        if raw.starts_with("@@ ") {
-            finish_hunk(file, &mut current_hunk);
-            let (old_start, new_start) = parse_hunk_header(raw)?;
-            current_hunk = Some(DiffHunk {
-                old_start,
-                new_start,
-                lines: Vec::new(),
-            });
-            continue;
-        }
-        if raw.starts_with("--- ") || raw.starts_with("+++ ") || raw.starts_with("\\ No newline") {
-            continue;
+        match classify_header(raw) {
+            Header::FileStart => {
+                finish_file(&mut files, &mut current_file, &mut current_hunk);
+                let (_, path) = raw
+                    .strip_prefix("diff --git a/")
+                    .and_then(|rest| rest.split_once(" b/"))
+                    .ok_or_else(|| format!("malformed diff header: {raw}"))?;
+                current_file = Some(DiffFile {
+                    path: path.to_string(),
+                    is_new: false,
+                    is_binary: false,
+                    mode: None,
+                    hunks: Vec::new(),
+                });
+            }
+            Header::NewFileMode => {
+                let Some(file) = current_file.as_mut() else {
+                    continue;
+                };
+                file.is_new = true;
+                file.mode = parse_file_mode(raw);
+            }
+            Header::ModeChange => {
+                let Some(file) = current_file.as_mut() else {
+                    continue;
+                };
+                file.mode = parse_file_mode(raw);
+            }
+            Header::Binary => {
+                let Some(file) = current_file.as_mut() else {
+                    continue;
+                };
+                file.is_binary = true;
+            }
+            Header::HunkStart => {
+                let Some(file) = current_file.as_mut() else {
+                    continue;
+                };
+                finish_hunk(file, &mut current_hunk);
+                let (old_start, new_start) = parse_hunk_header(raw)?;
+                current_hunk = Some(DiffHunk {
+                    old_start,
+                    new_start,
+                    lines: Vec::new(),
+                });
+            }
+            // Metadata and unrecognised lines carry no state: both are
+            // dropped. The ladder they replaced relied on `continue` for the
+            // metadata and on the `current_hunk` guard below for the rest, so
+            // folding the two here keeps the behaviour and removes the guard.
+            Header::Metadata | Header::Other => {}
         }
 
         let Some(hunk) = current_hunk.as_mut() else {
