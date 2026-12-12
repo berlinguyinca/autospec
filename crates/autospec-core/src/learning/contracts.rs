@@ -820,27 +820,24 @@ impl LearningContractV1 {
         }
         self.session.validate()?;
         self.artifact.validate()?;
-        if let Some(observation) = &self.observation {
-            observation.validate()?;
+
+        // Each optional section validates itself when present, in declaration
+        // order so the first failing section is the one reported.
+        macro_rules! validate_section {
+            ($field:ident) => {
+                if let Some(section) = &self.$field {
+                    section.validate()?;
+                }
+            };
         }
-        if let Some(promotion) = &self.promotion {
-            promotion.validate()?;
-        }
-        if let Some(memory) = &self.memory {
-            memory.validate()?;
-        }
-        if let Some(quality) = &self.quality {
-            quality.validate()?;
-        }
-        if let Some(fingerprint) = &self.fingerprint {
-            fingerprint.validate()?;
-        }
-        if let Some(preservation) = &self.preservation {
-            preservation.validate()?;
-        }
-        if let Some(correlation) = &self.correlation {
-            correlation.validate()?;
-        }
+        validate_section!(observation);
+        validate_section!(promotion);
+        validate_section!(memory);
+        validate_section!(quality);
+        validate_section!(fingerprint);
+        validate_section!(preservation);
+        validate_section!(correlation);
+
         if let (Some(observation), Some(promotion)) = (&self.observation, &self.promotion) {
             if observation.candidate_id != promotion.candidate_id {
                 return Err("promotion must reference the observed candidate id".to_string());
