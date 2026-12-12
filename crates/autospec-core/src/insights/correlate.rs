@@ -542,35 +542,47 @@ async fn upsert_ci_event(
 
 /// Epoch seconds for an RFC3339 timestamp with `Z` or a numeric offset.
 /// Returns `None` for anything else (fractions are floored to seconds).
+/// The fixed RFC3339 layout, as (offset, width, expected separator byte).
+///
+/// `2026-09-08T18:00:00` is five numeric fields at fixed offsets with four
+/// fixed separators between them. Spelling each one out as its own
+/// parse-then-check-separator block repeated the same three lines five times;
+/// the sweep reported that as REPEATED_STRUCTURE (issue #4691). As a table the
+/// layout is one declaration and the loop reads it.
+const RFC3339_FIELDS: [(&str, usize, usize, u8); 5] = [
+    ("year", 0, 4, b'-'),
+    ("month", 5, 2, b'-'),
+    ("day", 8, 2, b'T'),
+    ("hour", 11, 2, b':'),
+    ("minute", 14, 2, b':'),
+];
+
+/// Calendar and clock ranges. The second field has no trailing separator to
+/// check, so it is validated here rather than in the table.
+fn in_rfc3339_range(month: u32, day: u32, hour: i64, minute: i64, second: i64) -> bool {
+    (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && second <= 59
+}
+
 fn rfc3339_epoch_seconds(timestamp: &str) -> Option<i64> {
     let bytes = timestamp.as_bytes();
-    let year = parse_u32(bytes, 0, 4)? as i64;
-    if bytes.get(4) != Some(&b'-') {
-        return None;
+    let mut fields = [0i64; 5];
+
+    for (i, (_, start, len, separator)) in RFC3339_FIELDS.iter().enumerate() {
+        if bytes.get(*start + *len) != Some(separator) {
+            return None;
+        }
+        fields[i] = parse_u32(bytes, *start, *len)? as i64;
     }
-    let month = parse_u32(bytes, 5, 2)?;
-    if bytes.get(7) != Some(&b'-') {
-        return None;
-    }
-    let day = parse_u32(bytes, 8, 2)?;
-    if bytes.get(10) != Some(&b'T') {
-        return None;
-    }
-    let hour = parse_u32(bytes, 11, 2)? as i64;
-    if bytes.get(13) != Some(&b':') {
-        return None;
-    }
-    let minute = parse_u32(bytes, 14, 2)? as i64;
-    if bytes.get(16) != Some(&b':') {
-        return None;
-    }
+
+    // The year is the field whose separator is checked first; the second field
+    // has no separator after it in the table, so read it past the last one.
     let second = parse_u32(bytes, 17, 2)? as i64;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
+    let (year, month, day, hour, minute) = (fields[0], fields[1], fields[2], fields[3], fields[4]);
+    if !in_rfc3339_range(month as u32, day as u32, hour, minute, second) {
         return None;
     }
 
@@ -595,7 +607,7 @@ fn rfc3339_epoch_seconds(timestamp: &str) -> Option<i64> {
         _ => return None,
     };
 
-    let days = days_from_civil(year, month, day)?;
+    let days = days_from_civil(year, month as u32, day as u32)?;
     days.checked_mul(86400)
         .and_then(|base| base.checked_add(hour * 3600 + minute * 60 + second - offset_seconds))
 }
@@ -1152,5 +1164,68 @@ CREATE TABLE IF NOT EXISTS ci_events (
         assert!(rfc3339_epoch_seconds("not-a-timestamp").is_none());
         assert!(rfc3339_epoch_seconds("2026-13-08T18:00:00Z").is_none());
         assert!(rfc3339_epoch_seconds("2026-09-08T18:00:00").is_none());
+    }
+
+    /// Each range bound in `in_rfc3339_range` is a separate comparison, and a
+    /// mutant that drops or widens one is invisible unless that bound has its
+    /// own case. Month 0 and 13, day 0 and 32, hour 24, minute 60, second 60.
+    #[test]
+    fn rfc3339_rejects_each_out_of_range_component() {
+        for bad in [
+            "2026-00-08T18:00:00Z", // month 0
+            "2026-13-08T18:00:00Z", // month 13
+            "2026-09-00T18:00:00Z", // day 0
+            "2026-09-32T18:00:00Z", // day 32
+            "2026-09-08T24:00:00Z", // hour 24
+            "2026-09-08T18:60:00Z", // minute 60
+            "2026-09-08T18:00:60Z", // second 60
+        ] {
+            assert!(
+                rfc3339_epoch_seconds(bad).is_none(),
+                "{bad} is out of range"
+            );
+        }
+        // The in-range edge of each bound is accepted.
+        for good in ["2026-01-01T00:00:00Z", "2026-12-31T23:59:59Z"] {
+            assert!(rfc3339_epoch_seconds(good).is_some(), "{good} is in range");
+        }
+    }
+
+    /// The four separators between the five fields are each checked. A mutant
+    /// that drops the check accepts a timestamp with the wrong character in
+    /// any of those positions.
+    #[test]
+    fn rfc3339_requires_the_exact_separator_at_every_position() {
+        for bad in [
+            "2026/09/08T18:00:00Z", // year separator
+            "2026-09/08T18:00:00Z", // month separator
+            "2026-09-08 18:00:00Z", // T replaced by a space
+            "2026-09-08T18/00:00Z", // hour separator
+            "2026-09-08T18:00/00Z", // minute separator
+        ] {
+            assert!(
+                rfc3339_epoch_seconds(bad).is_none(),
+                "{bad} has a wrong separator"
+            );
+        }
+    }
+
+    /// The offset colon is checked separately from the four field separators.
+    #[test]
+    fn rfc3339_offset_requires_its_own_colon() {
+        assert!(rfc3339_epoch_seconds("2026-09-08T18:00:00+0200").is_none());
+        assert!(rfc3339_epoch_seconds("2026-09-08T18:00:00-0300").is_none());
+        // A missing offset entirely is also rejected, as is a bad sign.
+        assert!(rfc3339_epoch_seconds("2026-09-08T18:00:00*").is_none());
+    }
+
+    /// A comma is an accepted fractional-seconds separator alongside the dot.
+    #[test]
+    fn rfc3339_accepts_a_comma_as_the_fractional_separator() {
+        let zulu = rfc3339_epoch_seconds("2026-09-08T18:00:00Z").unwrap();
+        assert_eq!(
+            rfc3339_epoch_seconds("2026-09-08T18:00:00,5Z").unwrap(),
+            zulu
+        );
     }
 }
