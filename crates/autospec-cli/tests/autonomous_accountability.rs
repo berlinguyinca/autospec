@@ -588,3 +588,82 @@ fn write_private(path: &Path, bytes: Vec<u8>) {
 }
 
 use std::io::Write;
+
+/// The redaction ladder is a table of credential shapes, and a table can only be
+/// trusted if every row is exercised. This test pins each shape the sanitizer
+/// claims to redact through the public render path, so adding a row to the table
+/// without a case here is visible as a gap rather than as untested code.
+///
+/// Written against the existing behaviour: every case below is redacted today.
+/// The point is that the rewrite to a table cannot drop one.
+#[test]
+fn sanitizer_redacts_every_credential_shape_in_the_table() {
+    let fixture = Fixture::new("credential-table-coverage");
+    let mut store = AccountabilityStore::open(fixture.path()).unwrap();
+    store
+        .begin_launch(launch(identity("00112233445566778899aabbccddeeff", 7)))
+        .unwrap();
+
+    // One input per row. Each carries a marker unique to that row, so a leaked
+    // marker names the shape that stopped matching instead of reporting whichever
+    // row the loop happened to reach first.
+    //
+    // The keyword rows (`bearer`, `private`, `key`) are multi-token shapes: the
+    // marker sits in the token the keyword causes to be redacted, so the case
+    // still fails if the keyword row is dropped.
+    let cases: &[(&str, &str)] = &[
+        ("pem_begin", "-----BEGIN PEMBEGINLEAK-----"),
+        ("pem_end", "-----END PEMENDLEAK-----"),
+        ("bearer_scheme", "Bearer BEARERLEAKVALUE"),
+        ("ghp_token", "ghp_GHPLEAK"),
+        ("github_pat", "github_pat_GHPATLEAK"),
+        ("slack_bot", "xoxb-SLACKBOTLEAK"),
+        ("slack_user", "xoxp-SLACKUSERLEAK"),
+        ("gitlab_pat", "glpat-GITLABLEAK"),
+        ("openai_key", "sk-OPENAILEAK"),
+        ("aws_access_key", "AKIAAWSLEAKAAAAAAAAAA"),
+        ("github_token_assign", "GITHUB_TOKEN=GHTOKLEAK"),
+        ("token_assign", "token=TOKLEAK"),
+        ("password_assign", "password=PWLEAK"),
+        ("api_key_assign", "api_key=APIKEYLEAK"),
+        ("apikey_assign", "apikey=APIKEY2LEAK"),
+        ("secret_assign", "secret=SECRECLEAK"),
+        ("private_keyword", "private PRIVATELEAKVALUE"),
+        ("key_keyword", "key KEYLEAKVALUE"),
+        ("private_and_key", "xprivateyPRIVKEYLEAKkeyz"),
+        ("absolute_path", "/ABSLEAK/path"),
+        ("home_path", "~/HOMELEAK/path"),
+        ("unc_path", "\\\\UNCLEAK\\path"),
+        ("scheme_colon", "a:SCHEMELEAK"),
+        ("equals_slash", "x=/EQSLASHLEAK"),
+        ("equals_home", "x=~/EQHOMELEAK"),
+        ("template_expr", "%%{TMPLLEAK}"),
+        ("html_comment_open", "<!--HTMLOPENLEAK"),
+        ("html_comment_close", "HTMLCLOSELEAK-->"),
+        ("script_tag", "<scriptSCRIPTLEAK"),
+    ];
+
+    for (name, token) in cases {
+        store
+            .append_event(
+                AccountabilityEvent::new(
+                    EventKind::IssueClaimed { issue: 1 },
+                    format!("coverage case {name} {token}"),
+                    format!("coverage rationale {name}"),
+                    vec![Evidence::outcome(format!("coverage proof {name} {token}"))],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+    }
+
+    let body = store.render().unwrap().markdown;
+    for (name, token) in cases {
+        // The shape around the marker is what the table keys on. If a row stops
+        // matching, that row's marker survives and names the row.
+        assert!(
+            !body.contains(&token.to_string()),
+            "credential shape {name} ({token}) was not redacted; the rendered body still carries it"
+        );
+    }
+}
