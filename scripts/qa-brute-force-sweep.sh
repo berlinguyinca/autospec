@@ -586,10 +586,42 @@ function_ranges_brace() {
         # passed in via -v so the awk source never has to embed one.
         # Single-line only, matching the existing `//` comment strip scope —
         # no cross-line string state.
-        function strip_strings(s,   out, i, n, c, c1, c2, j, k, hashes, closer, rest, pos, found) {
+        # `in_string` is non-zero when the previous line ended inside a string
+        # literal, in which case this line begins mid-string and the scan looks
+        # for the closing quote rather than for an opening one. Rust and JS
+        # strings can span lines (a trailing `\` continuation, or a raw string),
+        # and a per-line-only scanner desyncs on them: the braces inside the
+        # literal then count as real ones, the brace depth never returns to zero,
+        # and every function after the literal is swallowed into the first one
+        # of the range. That turned a two-function file into one function with "all the
+        # branches in the file" and filed a false REPEATED_STRUCTURE finding
+        # (issue #5003).
+        #
+        # Returns the number of still-open string literals at end of line (0 or
+        # 1 for the double-quote case; char literals never span a line here).
+        function strip_strings(s, in_string,   out, i, n, c, c1, c2, j, k, hashes, closer, rest, pos, found) {
             out = ""
+            _stripped = ""
             n = length(s)
             i = 1
+            if (in_string) {
+                # Continue the open string: skip to its close, then carry on with
+                # normal scanning for the rest of the line.
+                j = i
+                found = 0
+                while (j <= n) {
+                    c2 = substr(s, j, 1)
+                    if (c2 == "\\") { j += 2; continue }
+                    if (c2 == "\"") { found = 1; j++; break }
+                    j++
+                }
+                i = found ? j : n + 1
+                if (!found) {
+                    _stripped = out
+                    return 1
+                }
+                in_string = 0
+            }
             while (i <= n) {
                 c = substr(s, i, 1)
                 if (c == "r" && (i == 1 || substr(s, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
@@ -615,7 +647,11 @@ function_ranges_brace() {
                         if (c2 == "\"") { found = 1; j++; break }
                         j++
                     }
-                    i = found ? j : n + 1
+                    if (!found) {
+                        _stripped = out
+                        return 1
+                    }
+                    i = j
                     continue
                 }
                 if (c == sq) {
@@ -639,7 +675,8 @@ function_ranges_brace() {
                 out = out c
                 i++
             }
-            return out
+            _stripped = out
+            return 0
         }
         function is_sig(s,   r) {
             if (lang == "javascript") {
@@ -720,7 +757,8 @@ function_ranges_brace() {
             # below now run against this stripped `line`, not raw $0, so a
             # brace or keyword-lookalike inside a string literal cannot be
             # mistaken for a signature or miscounted as a real brace.
-            line = strip_strings($0)
+            _in_string = strip_strings($0, _in_string)
+            line = _stripped
             gsub(/\/\/.*/, "", line)
             if (!in_fn) {
                 if (is_sig(line)) {
