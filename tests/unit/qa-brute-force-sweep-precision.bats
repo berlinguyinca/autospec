@@ -520,15 +520,24 @@ RUST
     # Count ranges directly rather than through the sweep, so a failure names
     # the parser rather than the verdict file. One entry per function is correct;
     # a single entry spanning the file is the defect.
+    # Source the sweep's helpers rather than eval-extracting one function:
+    # function_ranges_brace depends on STRIP_STRINGS_PRELUDE, which is defined
+    # above it in the script, and an eval of the function body alone would not
+    # see it.
     cat > "$BATS_TEST_TMPDIR/ranges.sh" <<'SH'
 #!/usr/bin/env bash
 set -eu
-# Extract the parser from the sweep and run it on the fixture.
-eval "$(awk '/^function_ranges_brace\(\)/,/^}/' "$1")"
-function_ranges_brace "$2" "$3"
+# Source the sweep's helpers rather than eval-extracting one function:
+# function_ranges_brace depends on STRIP_STRINGS_PRELUDE, defined above it in the
+# script, and an eval of the function body alone would not see it.
+# Stop before the script's driver section, which starts the sweep on source.
+sed -n '1,/^# Order matters: lang-tag/p' "$1" | sed '$d' > "$2"
+. "$2"
+function_ranges_brace "$3" "$4"
 SH
 
-    run bash "$BATS_TEST_TMPDIR/ranges.sh" "$SWEEP" "$REPO_FIXTURE/src/ranges.rs" rust
+    run bash "$BATS_TEST_TMPDIR/ranges.sh" "$SWEEP" "$BATS_TEST_TMPDIR/helpers.sh" \
+        "$REPO_FIXTURE/src/ranges.rs" rust
 
     [ "$status" -eq 0 ]
     # Three functions: first, second, third.
