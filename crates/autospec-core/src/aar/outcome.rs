@@ -45,22 +45,52 @@ pub struct OutcomeScore {
 }
 
 /// Score one execution on quality and efficiency.
+/// A weighted boolean award to the quality score. Each is one line of the
+/// scorecard: a flag on the outcome, the weight it carries, and the label the
+/// reason line prints.
+///
+/// `score_outcome` spelled each of these out as its own `if` block, adding the
+/// weight and pushing a formatted reason — the same three steps five times
+/// across the quality and efficiency axes. The sweep reported that as
+/// REPEATED_STRUCTURE (issue #4694). As a table the weights are in one place
+/// and the reason text is generated from the weight, so a weight cannot drift
+/// from the label that claims it.
+struct Award {
+    earned: fn(&ExecutionOutcome, &OutcomeSignals) -> bool,
+    weight: f64,
+    label: &'static str,
+}
+
+/// The quality axis: what the outcome itself earned.
+const QUALITY_AXES: &[Award] = &[
+    Award {
+        earned: |o, _| o.success,
+        weight: 0.4,
+        label: "task succeeded",
+    },
+    Award {
+        earned: |o, _| o.tests_passed,
+        weight: 0.2,
+        label: "tests passed",
+    },
+    Award {
+        earned: |o, _| o.review_passed,
+        weight: 0.2,
+        label: "independent review passed",
+    },
+];
+
 pub fn score_outcome(outcome: &ExecutionOutcome, signals: &OutcomeSignals) -> OutcomeScore {
     let mut reasons = Vec::new();
     let mut quality: f64 = 0.0;
 
-    if outcome.success {
-        quality += 0.4;
-        reasons.push("task succeeded (+0.40)".to_string());
+    for award in QUALITY_AXES {
+        if (award.earned)(outcome, signals) {
+            quality += award.weight;
+            reasons.push(format!("{} (+{:.2})", award.label, award.weight));
+        }
     }
-    if outcome.tests_passed {
-        quality += 0.2;
-        reasons.push("tests passed (+0.20)".to_string());
-    }
-    if outcome.review_passed {
-        quality += 0.2;
-        reasons.push("independent review passed (+0.20)".to_string());
-    }
+
     if signals.acceptance_criteria_total > 0 {
         let coverage = f64::from(signals.acceptance_criteria_met)
             / f64::from(signals.acceptance_criteria_total);
