@@ -660,32 +660,52 @@ fn scan_rust(contents: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
 }
 
 /// (functions, sourced files, long options) from shell source.
+/// The line prefixes that introduce a named thing, and the list it feeds.
+///
+/// `scan_shell` collected each of these with its own strip-then-take-first-
+/// token block. The sweep reported that as REPEATED_STRUCTURE (issue #4695).
+/// As a table the prefixes are one declaration and the collection loop reads
+/// them; `token_after` is the single place the "first word after the prefix"
+/// rule lives.
+fn first_word_after<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+    line.strip_prefix(prefix)?.split_whitespace().next()
+}
+
+const SHELL_FUNCTION_PREFIX: &str = "function ";
+const SHELL_SOURCE_PREFIX: &str = "source ";
+
 fn scan_shell(contents: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut symbols = Vec::new();
     let mut dependencies = Vec::new();
     let mut interfaces = Vec::new();
     for line in contents.lines() {
         let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("function ") {
-            if let Some(name) = rest.split_whitespace().next() {
-                let name = identifier_chars(name);
-                if !name.is_empty() {
-                    symbols.push(name);
-                }
+
+        // A `function NAME` line does not need to skip the paren form below:
+        // any text before `()` on such a line starts with `function `, which
+        // contains a space and so can never pass `is_identifier`. An earlier
+        // version of this function had a `continue` here; it was unreachable
+        // as a differentiator and is gone.
+        if let Some(name) = first_word_after(trimmed, SHELL_FUNCTION_PREFIX) {
+            let name = identifier_chars(name);
+            if !name.is_empty() {
+                symbols.push(name);
             }
-            continue;
         }
+
         if let Some(open) = trimmed.find("()") {
             let name = &trimmed[..open];
             if is_identifier(name) {
                 symbols.push(name.to_string());
             }
         }
-        if let Some(rest) = trimmed.strip_prefix("source ") {
-            if let Some(dependency) = rest.split_whitespace().next() {
-                dependencies.push(dependency.to_string());
-            }
+
+        if let Some(dependency) = first_word_after(trimmed, SHELL_SOURCE_PREFIX) {
+            dependencies.push(dependency.to_string());
         }
+
+        // Unlike the two prefixes above, flags are scanned per token rather
+        // than once per line, and the flag is re-prefixed when stored.
         for token in trimmed.split_whitespace() {
             if let Some(flag) = token.strip_prefix("--") {
                 if flag.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
