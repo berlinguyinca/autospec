@@ -346,20 +346,19 @@ fn validate(options: &Options) -> Result<(), CommandFailure> {
     let loaded = load(options)?;
     let mut problems = Vec::new();
 
-    if let Err(found) = loaded.initiative.validate() {
-        problems.extend(found);
-    }
-    if let Err(found) = loaded.definition.validate() {
-        problems.extend(found);
-    }
-    if let Err(found) = loaded.workspace.validate() {
-        problems.extend(found);
-    }
-    if let Err(found) = loaded.plan.validate(&loaded.definition, &loaded.workspace) {
-        problems.extend(found);
-    }
-    if let Err(violations) = loaded.graph.validate(&loaded.definition, &loaded.workspace) {
-        problems.extend(violations.iter().map(|violation| violation.message()));
+    // Table-driven validation: each row is (label, check_fn). The graph row
+    // normalizes its Violation error type to strings via map.
+    let checks: &[(&str, fn(&Loaded) -> Result<(), Vec<String>>)] = &[
+        ("initiative", |l| l.initiative.validate().map_err(|e| e)),
+        ("definition", |l| l.definition.validate().map_err(|e| e)),
+        ("workspace", |l| l.workspace.validate().map_err(|e| e)),
+        ("plan", |l| l.plan.validate(&l.definition, &l.workspace).map_err(|e| e)),
+        ("graph", |l| l.graph.validate(&l.definition, &l.workspace).map_err(|vs| vs.iter().map(|v| v.message()).collect())),
+    ];
+    for (_label, check) in checks {
+        if let Err(found) = check(&loaded) {
+            problems.extend(found);
+        }
     }
     for gap in loaded.definition.gaps() {
         problems.push(format!(
