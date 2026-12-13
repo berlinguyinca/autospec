@@ -911,6 +911,25 @@ fn metadata_scalar(value: &str) -> Option<String> {
     }
 }
 
+/// The subkeys of one `hard:` list item that fill in the current entry.
+///
+/// `issue:` is deliberately absent: it *opens* an entry rather than filling
+/// one in, so it is handled separately. The sweep reported the three
+/// near-identical strip-prefix / parse-scalar / assign blocks as
+/// REPEATED_STRUCTURE_AS_CODE (issue #4684); the two that share a shape are
+/// now data.
+const ITEM_FIELDS: [(&str, fn(&mut MetadataHardDependency, String)); 2] = [
+    ("reason_code:", |entry, value| {
+        entry.reason_code = Some(value)
+    }),
+    ("artifact:", |entry, value| entry.artifact = Some(value)),
+];
+
+/// The unquoted scalar after `prefix` on an item line, if the item carries it.
+fn metadata_field(item: &str, prefix: &str) -> Option<String> {
+    item.strip_prefix(prefix).and_then(metadata_scalar)
+}
+
 /// Parse the interior of an `autospec:` metadata block for hard dependencies
 /// (spec §15). Linear state machine only: no regex, no YAML dependency.
 ///
@@ -964,6 +983,9 @@ fn parse_autospec_metadata(interior: &[&str]) -> Vec<MetadataHardDependency> {
         } else {
             trimmed
         };
+        // `issue:` opens an entry, so a well-formed one ends the previous
+        // entry first. A malformed one (`issue: abc`) still ends it and leaves
+        // `current` empty, which discards the item's other subkeys.
         if let Some(value) = item.strip_prefix("issue:") {
             if current.is_some() {
                 flush(&mut entries, &mut current);
@@ -978,18 +1000,13 @@ fn parse_autospec_metadata(interior: &[&str]) -> Vec<MetadataHardDependency> {
             }
             continue;
         }
-        if current.is_none() {
-            continue;
-        }
-        if let Some(value) = item.strip_prefix("reason_code:") {
-            if let Some(scalar) = metadata_scalar(value) {
-                current.as_mut().unwrap().reason_code = Some(scalar);
-            }
-            continue;
-        }
-        if let Some(value) = item.strip_prefix("artifact:") {
-            if let Some(scalar) = metadata_scalar(value) {
-                current.as_mut().unwrap().artifact = Some(scalar);
+        // An unrecognised item line is ignored, and so are subkeys when no
+        // entry is open — `current.as_mut()` is the `current.is_none()` guard.
+        if let Some(entry) = current.as_mut() {
+            for (prefix, assign) in ITEM_FIELDS {
+                if let Some(value) = metadata_field(item, prefix) {
+                    assign(entry, value);
+                }
             }
         }
     }
