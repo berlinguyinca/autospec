@@ -36,24 +36,10 @@ fn lex_rust_source(source: &str) -> Vec<SourceToken> {
         match chars[i] {
             ' ' | '\t' | '\n' | '\r' => i += 1,
             '/' if chars.get(i + 1) == Some(&'/') => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
+                i = line_comment_end(&chars, i);
             }
             '/' if chars.get(i + 1) == Some(&'*') => {
-                i += 2;
-                let mut depth = 1;
-                while i < chars.len() && depth > 0 {
-                    if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                        depth -= 1;
-                        i += 2;
-                    } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                        depth += 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
+                i = block_comment_end(&chars, i);
             }
             '/' => {
                 tokens.push(SourceToken::Punct('/'));
@@ -65,42 +51,13 @@ fn lex_rust_source(source: &str) -> Vec<SourceToken> {
                 i = next;
             }
             'r' if matches!(chars.get(i + 1), Some('"') | Some('#')) => {
-                // Raw string `r"..."` / `r#"..."#` or raw identifier `r#name`.
-                let mut j = i + 1;
-                let mut hashes = 0;
-                if chars.get(j) == Some(&'#') {
-                    while chars.get(j) == Some(&'#') {
-                        hashes += 1;
-                        j += 1;
-                    }
-                }
-                if chars.get(j) == Some(&'"') {
-                    let (value, next) = read_string_literal(&chars, j + 1, hashes);
-                    tokens.push(SourceToken::Literal(value));
-                    i = next;
-                } else {
-                    let name = read_ident(&chars, j);
-                    let len = name.chars().count();
-                    tokens.push(SourceToken::Ident(name));
-                    i = j + len;
-                }
+                i = lex_raw_or_ident(&chars, i, &mut tokens);
             }
             '\'' => {
-                if chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\'') {
-                    i += 4; // escaped char literal
-                } else if chars.get(i + 2) == Some(&'\'') {
-                    i += 3; // plain char literal
-                } else {
-                    i += 1; // lifetime: not relevant to call-site shape
-                    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                        i += 1;
-                    }
-                }
+                i = lex_char_or_lifetime(&chars, i);
             }
             '0'..='9' => {
-                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
-                    i += 1;
-                }
+                i = word_end(&chars, i);
             }
             c if c.is_alphabetic() || c == '_' => {
                 let name = read_ident(&chars, i);
@@ -115,6 +72,76 @@ fn lex_rust_source(source: &str) -> Vec<SourceToken> {
         }
     }
     tokens
+}
+
+/// The index just past a `//` comment: the newline that ends it, or end of input.
+fn line_comment_end(chars: &[char], start: usize) -> usize {
+    let mut i = start;
+    while i < chars.len() && chars[i] != '\n' {
+        i += 1;
+    }
+    i
+}
+
+/// The index just past a (possibly nested) `/* */` comment.
+fn block_comment_end(chars: &[char], start: usize) -> usize {
+    let mut i = start + 2;
+    let mut depth = 1;
+    while i < chars.len() && depth > 0 {
+        if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+            depth -= 1;
+            i += 2;
+        } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+            depth += 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+/// Lex an `r`-prefixed token: a raw string `r"..."` / `r#"..."#`, or a raw
+/// identifier `r#name`. Returns the index just past it.
+fn lex_raw_or_ident(chars: &[char], start: usize, tokens: &mut Vec<SourceToken>) -> usize {
+    let mut j = start + 1;
+    let mut hashes = 0;
+    while chars.get(j) == Some(&'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if chars.get(j) == Some(&'"') {
+        let (value, next) = read_string_literal(&chars, j + 1, hashes);
+        tokens.push(SourceToken::Literal(value));
+        next
+    } else {
+        let name = read_ident(&chars, j);
+        let len = name.chars().count();
+        tokens.push(SourceToken::Ident(name));
+        j + len
+    }
+}
+
+/// Lex a `'`-prefixed token: an escaped char literal, a plain char literal, or
+/// a lifetime. Only the first two are literals; a lifetime is skipped because
+/// it carries no call-site shape. Returns the index just past it.
+fn lex_char_or_lifetime(chars: &[char], start: usize) -> usize {
+    if chars.get(start + 1) == Some(&'\\') && chars.get(start + 3) == Some(&'\'') {
+        start + 4
+    } else if chars.get(start + 2) == Some(&'\'') {
+        start + 3
+    } else {
+        word_end(chars, start + 1)
+    }
+}
+
+/// The index just past a run of identifier characters at `start`.
+fn word_end(chars: &[char], start: usize) -> usize {
+    let mut i = start;
+    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+        i += 1;
+    }
+    i
 }
 
 /// Reads a string literal body starting just after the opening quote.
