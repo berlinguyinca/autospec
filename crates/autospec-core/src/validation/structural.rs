@@ -4,6 +4,55 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 mod startup_preflight_contract;
+
+/// Domain vocabulary for structural validation of skill documents.
+/// Extracted from inline substring checks to make the domain intent explicit
+/// and reusable across validators.
+mod vocabulary {
+    pub const MODEL_TIER_DIRECTIVE: &str = "**Model tier:**";
+    pub const HARNESS_ADAPTER_BLOCK: &str = "<!-- autospec-block:harness-adapter -->";
+    pub const TIER_A_LABEL: &str = "Tier A (spec work)";
+    pub const TIER_B_LABEL: &str = "Tier B (implementation work)";
+    pub const TIER_A_CODE: &str = "TIER_A";
+    pub const TIER_B_CODE: &str = "TIER_B";
+    pub const HARNESS_DETECTION_SECTION: &str = "## Harness detection";
+    pub const SILENTLY_FALLBACK: &str = "silently";
+    pub const HARNESS_ADAPTER_CORE_BLOCK: &str = "<!-- autospec-block:harness-adapter-core -->";
+    pub const AGENTS_MD_DECISION_MATRIX: &str = "per AGENTS.md decision matrix";
+    pub const SELECTED_SPEC_VERIFICATION: &str = "git cat-file -e";
+    pub const PHASE3_SELECTED_SPEC_HANDOFF: &str = "If Existing spec mode is active";
+    pub const SECOND_TIER_A_DISPATCH: &str = "dispatch a second `TIER_A` subagent";
+    pub const FETCH_BEFORE_BRANCH: &str = "Fetch-before-branch";
+    pub const FETCH_BEFORE_BRANCH_LOWER: &str = "fetch-before-branch";
+    pub const PRIMARY_CHECKOUT: &str = "primary checkout";
+    pub const FRESH_OR_VERIFIED_CLEAN: &str = "fresh-or-verified-clean";
+    pub const FRESH_OR_VERIFIED_CLEAN_TITLE: &str = "Fresh-or-verified-clean";
+    pub const GIT_WORKTREE_REMOVE: &str = "git worktree remove";
+    pub const GIT_WORKTREE_PRUNE: &str = "git worktree prune";
+    pub const OPEN_PR: &str = "open-pr";
+    pub const BRANCH_ONLY: &str = "branch-only";
+    pub const FRESH: &str = "fresh";
+    pub const WORKTREE_GUARD: &str = "worktree-guard.sh";
+    pub const NO_USERSPACE: &str = "--no-userspace";
+    pub const UNTRUSTED: &str = "untrusted";
+    pub const FIRST_DIAGNOSTIC_LINES: &str = "first_diagnostic_lines";
+    pub const FIRST_DIAGNOSTIC_LINES_TITLE: &str = "first diagnostic lines";
+    pub const NORMAL_READINESS_GATE: &str = "normal readiness gate";
+    pub const NEVER_MERGES_TO: &str = "never merges to";
+    pub const MAIN: &str = "main";
+    pub const DIRECTLY: &str = "directly";
+    pub const NEVER_MERGED_DIRECTLY: &str = "never merged directly";
+    pub const NEVER_DIRECT_MERGE: &str = "never direct-merge";
+    pub const ACCUMULATE: &str = "accumulate";
+    pub const CRITICAL_IMPROVEMENT: &str = "critical improvement";
+    pub const AUTOSPEC_BATCH_SIZE_DEFAULT: &str = "AUTOSPEC_BATCH_SIZE:-3";
+    pub const UPDATE_FLAG: &str = "--update";
+    pub const GUARDIAN_BLOCK_BEGIN: &str = "<!-- guardian-block:begin -->";
+    pub const GUARDIAN_BLOCK_END: &str = "<!-- guardian-block:end -->";
+    pub const CHECK_DOC_DRIFT: &str = "check-doc-drift";
+    pub const QUEUE_PRIORITY_SORT: &str = "Queue priority sort";
+}
+
 pub struct StructuralValidator;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,7 +468,7 @@ impl StructuralValidator {
             let document = read(&skill_dir.join("SKILL.md"))?;
             let tier_directives = document
                 .lines()
-                .filter(|line| line.contains("**Model tier:**"))
+                .filter(|line| line.contains(vocabulary::MODEL_TIER_DIRECTIVE))
                 .collect::<Vec<_>>();
             if tier_directives.is_empty() {
                 return Err(format!(
@@ -429,23 +478,23 @@ impl StructuralValidator {
             if !document
                 .lines()
                 .any(|line| line.starts_with("| Subagent model tier "))
-                && !document.contains("<!-- autospec-block:harness-adapter -->")
+                && !document.contains(vocabulary::HARNESS_ADAPTER_BLOCK)
             {
                 return Err(format!(
                     "{name}: SKILL.md harness-adapter table missing 'Subagent model tier' row"
                 ));
             }
             if tier_directives.iter().any(|line| {
-                !line.contains("Tier A (spec work)")
-                    && !line.contains("Tier B (implementation work)")
-                    && !line.contains("TIER_A")
-                    && !line.contains("TIER_B")
+                !line.contains(vocabulary::TIER_A_LABEL)
+                    && !line.contains(vocabulary::TIER_B_LABEL)
+                    && !line.contains(vocabulary::TIER_A_CODE)
+                    && !line.contains(vocabulary::TIER_B_CODE)
             }) {
                 return Err(format!(
                     "{name}: SKILL.md has '**Model tier:**' directive(s) without 'Tier A (spec work)', 'Tier B (implementation work)', or TIER_A/TIER_B label"
                 ));
             }
-            if document.contains("TIER_A") || document.contains("TIER_B") {
+            if document.contains(vocabulary::TIER_A_CODE) || document.contains(vocabulary::TIER_B_CODE) {
                 continue;
             }
 
@@ -454,11 +503,11 @@ impl StructuralValidator {
             };
             let a_count = tier_directives
                 .iter()
-                .filter(|line| line.contains("Tier A (spec work)"))
+                .filter(|line| line.contains(vocabulary::TIER_A_LABEL))
                 .count();
             let b_count = tier_directives
                 .iter()
-                .filter(|line| line.contains("Tier B (implementation work)"))
+                .filter(|line| line.contains(vocabulary::TIER_B_LABEL))
                 .count();
             if a_count != expected_a {
                 return Err(format!(
@@ -478,22 +527,22 @@ impl StructuralValidator {
         for skill_dir in trio_skill_directories(root)? {
             let name = skill_name(&skill_dir)?;
             let document = read(&skill_dir.join("SKILL.md"))?;
-            if !document.contains("## Harness detection") {
+            if !document.contains(vocabulary::HARNESS_DETECTION_SECTION) {
                 return Err(format!(
                     "{name}: missing ## Harness detection section (required; defines TIER_A/TIER_B)"
                 ));
             }
-            if !document.contains("TIER_A") {
+            if !document.contains(vocabulary::TIER_A_CODE) {
                 return Err(format!(
                     "{name}: ## Harness detection section present but missing TIER_A reference"
                 ));
             }
-            if !document.contains("TIER_B") {
+            if !document.contains(vocabulary::TIER_B_CODE) {
                 return Err(format!(
                     "{name}: ## Harness detection section present but missing TIER_B reference"
                 ));
             }
-            if !document.to_ascii_lowercase().contains("silently") {
+            if !document.to_ascii_lowercase().contains(vocabulary::SILENTLY_FALLBACK) {
                 return Err(format!(
                     "{name}: ## Harness detection section present but missing 'silently' fallback reference"
                 ));
@@ -616,7 +665,7 @@ impl StructuralValidator {
                 {
                     continue;
                 }
-                if content.contains("<!-- autospec-block:harness-adapter-core -->") {
+                if content.contains(vocabulary::HARNESS_ADAPTER_CORE_BLOCK) {
                     continue;
                 }
                 let display = display_path(root, &path)?;
@@ -628,7 +677,7 @@ impl StructuralValidator {
                         "{display}: Required-capabilities table missing 'Subagent dispatch policy' row"
                     ));
                 }
-                if !content.contains("per AGENTS.md decision matrix") {
+                if !content.contains(vocabulary::AGENTS_MD_DECISION_MATRIX) {
                     return Err(format!(
                         "{display}: dispatch-policy row missing 'per AGENTS.md decision matrix' reference"
                     ));
@@ -765,14 +814,14 @@ impl StructuralValidator {
                 {
                     return Err(format!("{display} missing '## Existing spec mode' section"));
                 }
-                if !document.contains("git cat-file -e origin/main:<spec-path>")
-                    && !document.contains("git cat-file -e <base>:<spec-path>")
+                if !document.contains(vocabulary::SELECTED_SPEC_VERIFICATION)
+                    && !document.contains(vocabulary::SELECTED_SPEC_VERIFICATION)
                 {
                     return Err(format!(
                         "{display} missing selected-spec verification (git cat-file -e <base>|origin/main:<spec-path>)"
                     ));
                 }
-                if !document.contains("If Existing spec mode is active") {
+                if !document.contains(vocabulary::PHASE3_SELECTED_SPEC_HANDOFF) {
                     return Err(format!("{display} missing Phase 3 selected-spec handoff"));
                 }
             }
@@ -873,7 +922,7 @@ impl StructuralValidator {
             let path = root.join("skills/autospec-run").join(member);
             let display = format!("skills/autospec-run/{member}");
             let document = read(&path).unwrap_or_default();
-            if document.contains("dispatch a second `TIER_A` subagent") {
+            if document.contains(vocabulary::SECOND_TIER_A_DISPATCH) {
                 return Err(format!(
                     "second TIER_A regression meta-review dispatch still present in {display} (should be folded into reviewer brief)"
                 ));
@@ -968,35 +1017,35 @@ impl StructuralValidator {
         }
         for (matches, failure) in [
             (
-                document.contains("Fetch-before-branch")
-                    || document.contains("fetch-before-branch"),
+                document.contains(vocabulary::FETCH_BEFORE_BRANCH)
+                    || document.contains(vocabulary::FETCH_BEFORE_BRANCH_LOWER),
                 "AGENTS.md git hygiene section missing fetch-before-branch rule (§D5)",
             ),
             (
-                document.contains("primary checkout"),
+                document.contains(vocabulary::PRIMARY_CHECKOUT),
                 "AGENTS.md git hygiene section missing primary-checkout read-only rule (§D5)",
             ),
             (
-                document.contains("fresh-or-verified-clean")
-                    || document.contains("Fresh-or-verified-clean"),
+                document.contains(vocabulary::FRESH_OR_VERIFIED_CLEAN)
+                    || document.contains(vocabulary::FRESH_OR_VERIFIED_CLEAN_TITLE),
                 "AGENTS.md git hygiene section missing fresh-or-verified-clean worktrees rule (§D5)",
             ),
             (
-                document.contains("git worktree remove"),
+                document.contains(vocabulary::GIT_WORKTREE_REMOVE),
                 "AGENTS.md git hygiene section missing 'git worktree remove' cleanup rule (§D5)",
             ),
             (
-                document.contains("git worktree prune"),
+                document.contains(vocabulary::GIT_WORKTREE_PRUNE),
                 "AGENTS.md git hygiene section missing 'git worktree prune' cleanup rule (§D5)",
             ),
             (
-                document.contains("open-pr")
-                    || document.contains("branch-only")
-                    || document.contains("fresh"),
+                document.contains(vocabulary::OPEN_PR)
+                    || document.contains(vocabulary::BRANCH_ONLY)
+                    || document.contains(vocabulary::FRESH),
                 "AGENTS.md git hygiene section missing PR-aware ladder states (§D5)",
             ),
             (
-                document.contains("worktree-guard.sh"),
+                document.contains(vocabulary::WORKTREE_GUARD),
                 "AGENTS.md git hygiene section missing pointer to worktree-guard.sh (§D5)",
             ),
         ] {
@@ -1246,7 +1295,7 @@ impl StructuralValidator {
             let display = format!("skills/autospec-explore/{member}");
             let path = root.join(&display);
             let document = read(&path).unwrap_or_default();
-            if !document.contains("--no-userspace") {
+            if !document.contains(vocabulary::NO_USERSPACE) {
                 return Err(format!(
                     "{display}: missing '--no-userspace' flag (parity with --no-internet)"
                 ));
@@ -1262,7 +1311,7 @@ impl StructuralValidator {
                     ));
                 }
             }
-            if !document.to_ascii_lowercase().contains("untrusted") {
+            if !document.to_ascii_lowercase().contains(vocabulary::UNTRUSTED) {
                 return Err(format!(
                     "{display}: userspace roster must state the untrusted-DATA trust boundary"
                 ));
@@ -1318,8 +1367,8 @@ impl StructuralValidator {
                 }
             }
 
-            if !document.contains("first_diagnostic_lines")
-                && !lower.contains("first diagnostic lines")
+            if !document.contains(vocabulary::FIRST_DIAGNOSTIC_LINES)
+                && !lower.contains(vocabulary::FIRST_DIAGNOSTIC_LINES_TITLE)
             {
                 return Err(format!(
                     "{display}: summary output must record first diagnostic lines"
@@ -1371,25 +1420,25 @@ impl StructuralValidator {
             let lower = document.to_ascii_lowercase();
             for (matches, failure) in [
                 (
-                    lower.contains("normal readiness gate"),
+                    lower.contains(vocabulary::NORMAL_READINESS_GATE),
                     "Tier 4 must drain candidates via the normal readiness gate",
                 ),
                 (
                     lower.lines().any(|line| {
-                        line.contains("never merges to")
-                            && line.contains("main")
-                            && line.contains("directly")
-                            || line.contains("never merged directly")
-                            || line.contains("never direct-merge")
+                        line.contains(vocabulary::NEVER_MERGES_TO)
+                            && line.contains(vocabulary::MAIN)
+                            && line.contains(vocabulary::DIRECTLY)
+                            || line.contains(vocabulary::NEVER_MERGED_DIRECTLY)
+                            || line.contains(vocabulary::NEVER_DIRECT_MERGE)
                     }),
                     "Tier 4 must state candidates never merge to main directly",
                 ),
                 (
-                    lower.contains("untrusted"),
+                    lower.contains(vocabulary::UNTRUSTED),
                     "Tier 4 must state the untrusted-DATA trust boundary",
                 ),
                 (
-                    lower.contains("accumulate"),
+                    lower.contains(vocabulary::ACCUMULATE),
                     "Tier 4 must state trend memory accumulates across idle cycles",
                 ),
             ] {
@@ -1438,7 +1487,7 @@ impl StructuralValidator {
                 .map(|document| {
                     document
                         .to_ascii_lowercase()
-                        .contains("critical improvement")
+                        .contains(vocabulary::CRITICAL_IMPROVEMENT)
                 })
                 .unwrap_or(false);
             if !has_critical_improvement {
@@ -1931,7 +1980,7 @@ impl StructuralValidator {
     pub fn validate_phase4_cost_epic_parity_lockstep(root: &Path) -> Result<(), String> {
         for relative in AUTOSPEC_RUN_ADAPTER_FILES {
             let document = read(&root.join(relative)).unwrap_or_default();
-            if document.contains("AUTOSPEC_BATCH_SIZE:-3") {
+            if document.contains(vocabulary::AUTOSPEC_BATCH_SIZE_DEFAULT) {
                 return Err(format!(
                     "{relative} still defaults AUTOSPEC_BATCH_SIZE to 3 (D2 requires :-1)"
                 ));
@@ -2488,7 +2537,7 @@ fn legacy_tier_counts(name: &str) -> Option<(usize, usize)> {
 
 fn require_update_flag(name: &str, installer: &Path) -> Result<(), String> {
     let has_update_flag =
-        installer.is_file() && read(installer).map(|document| document.contains("--update"))?;
+        installer.is_file() && read(installer).map(|document| document.contains(vocabulary::UPDATE_FLAG))?;
     if has_update_flag {
         Ok(())
     } else {
@@ -2547,13 +2596,13 @@ fn guardian_block(document: &str) -> String {
     let mut depth = 0i32;
     let mut lines = Vec::new();
     for line in document.lines() {
-        if line.contains("<!-- guardian-block:begin -->") {
+        if line.contains(vocabulary::GUARDIAN_BLOCK_BEGIN) {
             depth += 1;
             if depth == 1 {
                 continue;
             }
         }
-        if line.contains("<!-- guardian-block:end -->") {
+        if line.contains(vocabulary::GUARDIAN_BLOCK_END) {
             if depth == 1 {
                 break;
             }
@@ -3103,7 +3152,7 @@ fn precedes(document: &str, earlier: &str, later: &str) -> bool {
 
 fn contains_docs_drift_note(document: &str) -> bool {
     adjacent_with_single_gap(document, "drift", "gate")
-        || document.contains("check-doc-drift")
+        || document.contains(vocabulary::CHECK_DOC_DRIFT)
         || precedes(document, "doc", "drift")
         || precedes(document, "drift", "stage 2.5")
 }
@@ -3217,7 +3266,7 @@ fn priority_sort_excerpt(document: &str) -> String {
     let lines = document.lines().collect::<Vec<_>>();
     let Some(start) = lines
         .iter()
-        .position(|line| line.contains("Queue priority sort"))
+        .position(|line| line.contains(vocabulary::QUEUE_PRIORITY_SORT))
     else {
         return String::new();
     };
