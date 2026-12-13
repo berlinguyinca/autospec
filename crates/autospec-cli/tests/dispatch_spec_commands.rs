@@ -1150,6 +1150,102 @@ fn preflight_passes_and_records_the_receipt_when_the_prompt_carrys_the_spec() {
     assert!(record.contains("spec-sha256="), "{record}");
 }
 
+/// A staged spec that claims to have been superseded must stop the dispatch
+/// before the freshness verdict is even computed. The authority arm of
+/// `preflight` had no test at all, so a mutation that dropped the refusal
+/// entirely still passed every test.
+#[test]
+fn preflight_refuses_a_superseded_spec_before_the_freshness_gate() {
+    let harness = Harness::new("pre-superseded");
+    let out = stage_issue(&harness);
+    // Rewrite the staged file in place, keeping its name so `--staged` still
+    // resolves. The spec keeps its issue text so the NO-SPEC arm cannot be the
+    // thing that stopped it.
+    let superseded = format!("{}\n\n## Superseded by\n\nissue #77\n", read(&out));
+    std::fs::write(&out, &superseded).expect("staged spec rewritten");
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            SOURCE_UPDATED_AT,
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let text = stdout(&output);
+    assert!(text.contains("SPEC-AUTHORITY issue 50 REFUSED"), "{text}");
+    // The refusal is the authority's, not a freshness verdict: the spec is
+    // current, so a freshness line here would mean the arm never fired.
+    assert!(!text.contains("STALE"), "{text}");
+    assert!(!text.contains("re-stage"), "{text}");
+}
+
+#[test]
+fn preflight_reports_an_authority_refusal_as_json() {
+    // The `--json` arm of the authority refusal emits a distinct object shape,
+    // not the verdict object. Nothing covered it.
+    let harness = Harness::new("pre-superseded-json");
+    let out = stage_issue(&harness);
+    let superseded = format!("{}\n\n## Superseded by\n\nissue #77\n", read(&out));
+    std::fs::write(&out, superseded).expect("staged spec rewritten");
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            SOURCE_UPDATED_AT,
+            "--json",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let parsed: serde_json::Value = serde_json::from_str(stdout(&output).trim())
+        .unwrap_or_else(|error| panic!("stdout is not one JSON object ({error})"));
+    assert_eq!(parsed["authority_refused"], true, "{parsed}");
+    assert_eq!(parsed["issue"], 50, "{parsed}");
+}
+
+/// The preflight twin of the freshness stale test. It asserts the same two
+/// words, but they arrive by different routes: `freshness` prints its own
+/// re-stage hint, `preflight` builds it as a suffix. Without this the suffix
+/// path had no assertion at all.
+#[test]
+fn preflight_names_the_re_stage_command_when_it_holds_a_stale_spec() {
+    let harness = Harness::new("pre-stale-suffix");
+    let out = stage_issue(&harness);
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            "2026-09-08T09:30:00Z",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let text = stdout(&output);
+    // The hint must be the runnable command, not just the words "re-stage".
+    assert!(
+        text.contains(&format!(
+            "re-stage with: autospec dispatch stage --issue 50 --out {out}"
+        )),
+        "{text}"
+    );
+}
+
 #[test]
 fn preflight_still_holds_a_stale_spec() {
     // Preflight is one operation, not a weaker gate: the freshness arm still
@@ -1173,6 +1269,192 @@ fn preflight_still_holds_a_stale_spec() {
     let text = stdout(&output);
     assert!(text.contains("STALE"), "{text}");
     assert!(text.contains("re-stage"), "{text}");
+}
+
+// The sweep reported REPEATED_STRUCTURE in `preflight` (issue #4677). These
+// pin the paths that had no test: the unreadable-prompt caller fault, the
+// authority arm, the `--json` rendering, the live-unknown warning, and the
+// ordering of the receipt relative to the verdict.
+
+#[test]
+fn preflight_reports_an_unreadable_prompt_file_as_a_caller_fault() {
+    // Exit 2 is "the caller pointed at something wrong", distinct from exit 1
+    // (held) and exit 0 (authorized). Nothing else in the file exercises it.
+    let harness = Harness::new("pre-bad-prompt");
+    let out = stage_issue(&harness);
+    let absent = harness
+        .temp
+        .join("no-such-prompt.txt")
+        .display()
+        .to_string();
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--prompt-file",
+            &absent,
+            "--live-updated-at",
+            SOURCE_UPDATED_AT,
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    let text = stderr(&output);
+    assert!(text.contains("--prompt-file"), "{text}");
+    assert!(
+        !stdout(&output).contains("NO-SPEC"),
+        "a caller fault is not a NO-SPEC verdict: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn preflight_records_no_receipt_when_the_prompt_is_refused() {
+    // The NO-SPEC refusals record nothing "because there was nothing to see".
+    // The prompt refusal happens after the spec was read, so this pins that a
+    // refusal on the *second* check still writes no receipt.
+    let harness = Harness::new("pre-refused-receipt");
+    let out = stage_issue(&harness);
+    let prompt = harness.write("prompt.txt", HOLLOW_PROMPT);
+    let status = harness.temp.join("status.txt").display().to_string();
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--prompt-file",
+            &prompt,
+            "--live-updated-at",
+            SOURCE_UPDATED_AT,
+            "--status-file",
+            &status,
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        !std::path::Path::new(&status).exists(),
+        "a refused preflight must leave no receipt: {}",
+        read(&status)
+    );
+}
+
+#[test]
+fn preflight_warns_on_stderr_when_the_live_revision_is_unknown() {
+    // stdout stays one verdict line for wrappers that parse it, so the
+    // "live revision unknown" reason goes to stderr. No test covered it.
+    //
+    // The unknown read comes from having no repository to query: neither
+    // --live-updated-at, --live-json, --repo nor $AUTOSPEC_REPO is set, so
+    //  returns .
+    let harness = Harness::new("pre-live-unknown");
+    let out = stage_issue(&harness);
+    let status = harness.temp.join("status.txt").display().to_string();
+
+    let output = harness.run(
+        "preflight",
+        &["--issue", "50", "--staged", &out, "--status-file", &status],
+    );
+
+    let text = stderr(&output);
+    assert!(
+        text.contains("live revision unknown"),
+        "stderr was: {text}; stdout was: {}",
+        stdout(&output)
+    );
+    // An unknown live read cannot be compared, so the gate holds rather than
+    // silently authorizing.
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+}
+
+#[test]
+fn preflight_accepts_the_epoch_form_of_the_live_revision() {
+    // `--live-updated-at` accepts epoch seconds as well as RFC 3339. The
+    // existing tests only use the RFC 3339 form.
+    let harness = Harness::new("pre-epoch");
+    let out = stage_issue(&harness);
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            SOURCE_EPOCH,
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(stdout(&output).contains("current"), "{}", stdout(&output));
+}
+
+#[test]
+fn preflight_json_mode_prints_one_object_and_no_receipt_line() {
+    // The human mode prints SPEC-RECEIPT and the re-stage hint; `--json` prints
+    // a single object instead. Nothing exercised the JSON arm of preflight.
+    let harness = Harness::new("pre-json");
+    let out = stage_issue(&harness);
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            SOURCE_UPDATED_AT,
+            "--json",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    let text = stdout(&output);
+    let parsed: serde_json::Value = serde_json::from_str(text.trim())
+        .unwrap_or_else(|error| panic!("stdout is not one JSON object ({error}): {text}"));
+    assert!(
+        !text.contains("SPEC-RECEIPT"),
+        "the receipt is a human-mode line: {text}"
+    );
+    assert_eq!(parsed["issue"], 50, "{parsed}");
+}
+
+#[test]
+fn preflight_json_mode_still_holds_a_stale_spec() {
+    // The JSON arm of the held path: exit 1 with a parseable object, not a
+    // bare verdict line.
+    let harness = Harness::new("pre-json-stale");
+    let out = stage_issue(&harness);
+
+    let output = harness.run(
+        "preflight",
+        &[
+            "--issue",
+            "50",
+            "--staged",
+            &out,
+            "--live-updated-at",
+            "2026-09-08T09:30:00Z",
+            "--json",
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let parsed: serde_json::Value = serde_json::from_str(stdout(&output).trim())
+        .unwrap_or_else(|error| panic!("stdout is not one JSON object ({error})"));
+    assert!(
+        parsed.to_string().contains("stale") || parsed.to_string().contains("STALE"),
+        "{parsed}"
+    );
 }
 
 /// The header parser only reads the leading block, so a comment quoting the
