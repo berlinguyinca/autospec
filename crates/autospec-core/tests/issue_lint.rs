@@ -829,6 +829,488 @@ fn issue_lint_warns_as_dag_001_per_dependency_edge() {
     );
 }
 
+// The metadata parser is a hand-written indentation state machine, and the
+// indentation tiers are the whole contract: a `hard:` key one space too far
+// left is not a `hard:` key, and a list item one space too far right is not a
+// list item. The sweep reported REPEATED_STRUCTURE in the parser (issue
+// #4684); these pin its behaviour so the refactor is provably behaviour-
+// preserving.
+
+/// A metadata block whose `hard:` list carries the given item lines, with the
+/// standard 6-space item indent.
+fn hard_items(items: &[&str]) -> String {
+    let mut block = String::from("autospec:\n  dependencies:\n    hard:");
+    for item in items {
+        block.push_str(&format!("\n      {item}"));
+    }
+    block
+}
+
+#[test]
+fn metadata_a_non_numeric_issue_drops_the_entry_silently() {
+    let body = dag_test_body(
+        "Depends on issue #42",
+        Some(&hard_items(&[
+            "issue: abc",
+            "reason_code: consumes-new-interface",
+        ])),
+    );
+
+    // No entry is created, so the Markdown dependency is unjustified and the
+    // metadata set is empty rather than {42}.
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_hard_list_with_no_issue_key_produces_no_entry() {
+    let body = dag_test_body(
+        "Depends on issue #42",
+        Some(&hard_items(&["reason_code: consumes-new-interface"])),
+    );
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_malformed_second_entry_does_not_disturb_the_first() {
+    let body = dag_test_body(
+        "Depends on issue #42",
+        Some(&hard_items(&[
+            "issue: 42",
+            "reason_code: consumes-new-interface",
+            "issue: abc",
+            "artifact: crates/autospec-core/src/lib.rs",
+        ])),
+    );
+
+    // Entry 42 parses with its reason code; the malformed second entry is
+    // dropped and its `artifact:` is discarded with it (`current` is `None`,
+    // so a stray subkey attaches to nothing).
+    assert!(lint_issue_body(&body).is_empty());
+}
+
+#[test]
+fn metadata_quoted_issue_numbers_parse() {
+    for scalar in ["\"42\"", "'42'"] {
+        let body = dag_test_body(
+            "Depends on issue #42",
+            Some(&hard_items(&[
+                &format!("issue: {scalar}"),
+                "reason_code: consumes-new-interface",
+            ])),
+        );
+        assert!(
+            lint_issue_body(&body).is_empty(),
+            "an issue number quoted with {scalar} is still 42"
+        );
+    }
+}
+
+#[test]
+fn metadata_comments_and_blank_lines_are_skipped_at_any_indent() {
+    let block = "autospec:\n  dependencies:\n    hard:\n      # a note\n\n      - issue: 42\n        reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert!(lint_issue_body(&body).is_empty());
+}
+
+#[test]
+fn metadata_a_hard_key_at_the_wrong_indent_is_not_a_hard_key() {
+    // Three indents, so the `hard:` line lands in the subkey tier but is read
+    // as a top-level key.
+    let too_shallow = "autospec:\n  dependencies:\n  hard:\n      - issue: 42\n        reason_code: consumes-new-interface";
+    // Five indents, so `hard:` reads as a list item and is never a key.
+    let too_deep = "autospec:\n  dependencies:\n     hard:\n      - issue: 42\n        reason_code: consumes-new-interface";
+
+    for (name, block) in [("two spaces", too_shallow), ("five spaces", too_deep)] {
+        let body = dag_test_body("Depends on issue #42", Some(block));
+        assert_findings(
+            &body,
+            &[
+                (
+                    "AS-DAG-001",
+                    "dependency is unjustified: no reason code and no artifact named",
+                ),
+                (
+                    "AS-DAG-009",
+                    "machine metadata declares {} but the Markdown dependency section declares {42}",
+                ),
+            ],
+            // `assert_findings` compares in order; the two cases expect the
+            // same pair, so reuse is fine.
+        );
+        let _ = name;
+    }
+}
+
+#[test]
+fn metadata_a_list_item_at_the_subkey_indent_is_not_a_list_item() {
+    let block = "autospec:\n  dependencies:\n    hard:\n    - issue: 42\n      reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_dependencies_key_at_the_subkey_indent_is_not_the_key() {
+    let block = "autospec:\n   dependencies:\n    hard:\n      - issue: 42\n        reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_top_level_key_ends_the_hard_list() {
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        reason_code: consumes-new-interface\n    soft:\n      - issue: 9\n        artifact: crates/autospec-core/src/lib.rs";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    // Only entry 42 is a hard dependency; `soft:` closes the list and its
+    // items are never parsed.
+    assert!(lint_issue_body(&body).is_empty());
+}
+
+#[test]
+fn metadata_two_hard_entries_both_parse() {
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        reason_code: consumes-new-interface\n      - issue: 7\n        reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    // 42 is justified, 7 is not declared in the Markdown section.
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-009",
+            "machine metadata declares {7, 42} but the Markdown dependency section declares {42}",
+        )],
+    );
+}
+
+#[test]
+fn metadata_an_artifact_alone_justifies_a_dependency() {
+    let body = dag_test_body(
+        "Depends on issue #42",
+        Some(&hard_items(&[
+            "issue: 42",
+            "artifact: crates/autospec-core/src/lib.rs",
+        ])),
+    );
+
+    assert!(lint_issue_body(&body).is_empty());
+
+    // And the version where the artifact is the ONLY thing justifying it: with
+    // no reason code at all, deleting the `artifact:` key turns this silent
+    // and AS-DAG-001 appears. That is what makes the key itself observable.
+    let bare = dag_test_body("Depends on issue #42", Some(&hard_items(&["issue: 42"])));
+    assert_findings(
+        &bare,
+        &[(
+            "AS-DAG-001",
+            "dependency is unjustified: no reason code and no artifact named",
+        )],
+    );
+}
+
+#[test]
+fn metadata_an_unjustified_dependency_without_an_artifact_still_warns() {
+    // The negative control for the test above: `artifact:` is the only thing
+    // that clears AS-DAG-001 here, so deleting the key must be visible.
+    let body = dag_test_body(
+        "Depends on issue #42",
+        Some(&hard_items(&["issue: 42", "reason_code: unknown-code"])),
+    );
+
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-001",
+            "dependency is unjustified: reason code 'unknown-code' is not a recognized code and no artifact is named",
+        )],
+    );
+}
+
+#[test]
+fn metadata_a_top_level_key_flushes_the_entry_before_it() {
+    // `reason_code:` sits at indent 2, so it is a top-level key: it ends the
+    // hard list AND flushes the open entry, which AS-DAG-001 then reports.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n  reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-001",
+            "dependency is unjustified: no reason code and no artifact named",
+        )],
+    );
+}
+
+#[test]
+fn metadata_a_comment_only_entry_produces_nothing() {
+    // Every line of the `hard:` list is a comment, so no entry is ever opened.
+    let block = "autospec:\n  dependencies:\n    hard:\n      # nothing here\n      # really";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_comment_line_is_not_parsed_as_a_key() {
+    // A comment that looks exactly like a `hard:` key must not open the list.
+    let block = "autospec:\n  dependencies:\n    hard:\n      # - issue: 42\n      #   reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_comment_at_a_key_indent_does_not_open_a_list() {
+    // At indent <=2 a comment is normally skipped. If the skip were dropped,
+    // `# hard:` would still not match `hard:`... but `#   dependencies:` must
+    // not be read as the dependencies key either. This pins that a comment can
+    // never open the list at any indent tier.
+    let block = "autospec:\n  # dependencies:\n    hard:\n      - issue: 42\n        reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_second_top_level_key_ends_the_hard_list() {
+    // The first `hard:` list is closed by a top-level `dependencies:`-less key
+    // at indent 0, and a SECOND list under it must not be parsed: only the
+    // keys `dependencies:` and `hard:` exist. Here the second group sits under
+    // a fresh top-level key, so nothing after it parses.
+    let block = "autospec:\ndependencies:\n  hard:\n    - issue: 42\n      reason_code: consumes-new-interface";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    // `dependencies:` at indent 0 is a top-level key, so the list never opens.
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {} but the Markdown dependency section declares {42}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_non_hard_subkey_at_the_subkey_indent_ends_the_hard_list() {
+    // `- issue: 42` at indent 8 opens an entry; a `soft:` line at indent 4 is
+    // a subkey that is not `hard:`, so it flushes the open entry AND closes the
+    // list. Without the flush the entry would survive into `entries`.
+    let block = "autospec:\n  dependencies:\n    hard:\n        reason_code: unknown-code\n        artifact: a.rs\n      - issue: 42\n    soft:\n      - issue: 42\n        artifact: b.rs";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    // Only one entry (42 from the `- issue:` line) is ever produced, and it has
+    // no reason code and no artifact because both subkeys preceded it.
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-001",
+            "dependency is unjustified: no reason code and no artifact named",
+        )],
+    );
+}
+
+#[test]
+fn metadata_a_top_level_key_ends_the_list_and_a_second_list_is_never_read() {
+    // `other:` at indent 0 is a top-level key: it clears `in_hard`, so the
+    // second `hard:` group below it is never parsed. Metadata is {42} only.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        artifact: crates/a.rs\n  other:\n    hard:\n      - issue: 99\n        artifact: crates/b.rs";
+    let body = dag_test_body("Depends on issue #99", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {42} but the Markdown dependency section declares {99}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_repeated_dependencies_key_starts_a_new_list() {
+    // The same block, except the second top-level key is `dependencies:` again,
+    // which re-arms `in_dependencies` so the second group IS parsed: {42, 99}.
+    // Together with the test above this is what pins `in_hard = false` at the
+    // top-level tier.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        artifact: crates/a.rs\n  dependencies:\n    hard:\n      - issue: 99\n        artifact: crates/b.rs";
+    let body = dag_test_body("Depends on issue #99", Some(block));
+
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-009",
+            "machine metadata declares {42, 99} but the Markdown dependency section declares {99}",
+        )],
+    );
+}
+
+#[test]
+fn metadata_a_non_hard_subkey_ends_the_hard_list() {
+    // `soft:` at indent 4 is a subkey that is not `hard:`, so it closes the
+    // list and the group below it is never parsed. Metadata is {42} only.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        artifact: crates/a.rs\n    soft:\n      - issue: 99\n        artifact: crates/b.rs";
+    let body = dag_test_body("Depends on issue #99", Some(block));
+
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {42} but the Markdown dependency section declares {99}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_an_item_directly_under_a_top_level_key_is_not_parsed() {
+    // A top-level key at indent <=2 followed *directly* by an indent >4 line,
+    // with no indent 3-4 line in between. This is the only input where the
+    // top-level `in_hard = false` is load-bearing: the indent 3-4 branch
+    // overwrites the flag on every path through it, so an item line that
+    // arrives before any such line is the sole way a stale `in_hard` could
+    // leak into parsing.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        artifact: crates/a.rs\n  other:\n        - issue: 99\n          artifact: crates/b.rs";
+    let body = dag_test_body("Depends on issue #99", Some(block));
+
+    // Metadata is {42}: the second group is never parsed because the top-level
+    // key closed the list.
+    assert_findings(
+        &body,
+        &[
+            (
+                "AS-DAG-001",
+                "dependency is unjustified: no reason code and no artifact named",
+            ),
+            (
+                "AS-DAG-009",
+                "machine metadata declares {42} but the Markdown dependency section declares {99}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn metadata_a_top_level_key_flushes_an_open_entry() {
+    // `reason_code:` at indent 8 is a continuation of the open entry, so the
+    // entry is only ever emitted when something flushes it. A top-level key is
+    // one of the two flush points; without it the entry would never reach
+    // `entries` and the Markdown dependency would look unjustified.
+    let block = "autospec:\n  dependencies:\n    hard:\n      - issue: 42\n        reason_code: unknown-code\n  trailing:";
+    let body = dag_test_body("Depends on issue #42", Some(block));
+
+    // The entry IS emitted, so AS-DAG-001 names the unrecognized code rather
+    // than reporting "no reason code and no artifact named".
+    assert_findings(
+        &body,
+        &[(
+            "AS-DAG-001",
+            "dependency is unjustified: reason code 'unknown-code' is not a recognized code and no artifact is named",
+        )],
+    );
+}
+
 #[test]
 fn issue_lint_silent_when_dependency_has_recognized_reason_code() {
     let body = dag_test_body(
