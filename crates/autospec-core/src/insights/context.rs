@@ -205,6 +205,60 @@ fn is_passing_test_result(event: &NormalizedEvent) -> bool {
         == Some(true)
 }
 
+/// Which side of `i` the partner event must be on.
+#[derive(Clone, Copy)]
+enum Side {
+    /// Events after `i` — a read is useful when a later edit touches it.
+    Later,
+    /// Events before `i` — an edit is useful when an earlier read touched it.
+    Earlier,
+}
+
+/// Which kind of event is being looked for, and how its path must relate to
+/// the one being matched.
+#[derive(Clone, Copy)]
+enum Partner {
+    /// An edit to the same path.
+    EditSamePath,
+    /// An edit whose path is under the given directory.
+    EditUnderDirectory,
+    /// A read of the same path.
+    ReadSamePath,
+}
+
+/// Is there an event of `partner`'s kind on `side` of `i`, whose path is
+/// `path` under `partner`'s relation?
+///
+/// Four of the §16 rules are this one question asked with a different side and
+/// a different partner: a read is useful when a later edit touches the same
+/// path; a write/patch is useful when an earlier read did; a directory
+/// enumeration pays off when a later edit lands *under* it; a git history
+/// search pays off when a later edit touches the searched path. The sweep
+/// reported the four as REPEATED_STRUCTURE (issue #4689).
+fn partner_event_touches(
+    events: &[NormalizedEvent],
+    i: usize,
+    side: Side,
+    path: &str,
+    partner: Partner,
+) -> bool {
+    let window: &[NormalizedEvent] = match side {
+        Side::Later => &events[i + 1..],
+        Side::Earlier => &events[..i],
+    };
+    window.iter().any(|other| {
+        let is_partner = match partner {
+            Partner::EditSamePath | Partner::EditUnderDirectory => is_edit(other),
+            Partner::ReadSamePath => is_read(other),
+        };
+        is_partner
+            && payload_path(other).is_some_and(|other_path| match partner {
+                Partner::EditUnderDirectory => path_under_directory(other_path, path),
+                Partner::EditSamePath | Partner::ReadSamePath => other_path == path,
+            })
+    })
+}
+
 /// Compute the 10 §16 context waste counters for one session's events, in
 /// the given (chronological) order. Pure: the same slice produces an
 /// identical [`ContextMetrics`] value.
@@ -215,19 +269,18 @@ pub fn context_metrics(events: &[NormalizedEvent]) -> ContextMetrics {
     let mut useful_read = vec![false; events.len()];
     let mut useful_edit = vec![false; events.len()];
     for i in 0..events.len() {
+        // A pathless event is neither useful nor unused: there is nothing to
+        // match, so both flags stay false and the read pass below skips it.
+        let Some(path) = payload_path(&events[i]) else {
+            continue;
+        };
         if is_read(&events[i]) {
-            if let Some(path) = payload_path(&events[i]) {
-                useful_read[i] = events[i + 1..]
-                    .iter()
-                    .any(|later| is_edit(later) && payload_path(later) == Some(path));
-            }
+            useful_read[i] =
+                partner_event_touches(events, i, Side::Later, path, Partner::EditSamePath);
         }
         if is_edit(&events[i]) {
-            if let Some(path) = payload_path(&events[i]) {
-                useful_edit[i] = events[..i]
-                    .iter()
-                    .any(|earlier| is_read(earlier) && payload_path(earlier) == Some(path));
-            }
+            useful_edit[i] =
+                partner_event_touches(events, i, Side::Earlier, path, Partner::ReadSamePath);
         }
     }
 
@@ -280,22 +333,28 @@ pub fn context_metrics(events: &[NormalizedEvent]) -> ContextMetrics {
             _ => {}
         }
 
+        // A `directory` payload with no later edit under it is an unused
+        // enumeration. Note `search_path` is an `Option<Option<&str>>`: a
+        // history search with no `path` payload cannot have impact, and still
+        // counts as unused.
         if let Some(directory) = enumerated_directory(event) {
-            let used = events[i + 1..].iter().any(|later| {
-                is_edit(later)
-                    && payload_path(later).is_some_and(|path| path_under_directory(path, directory))
-            });
-            if !used {
+            if !partner_event_touches(
+                events,
+                i,
+                Side::Later,
+                directory,
+                Partner::EditUnderDirectory,
+            ) {
                 metrics.directories_enumerated_unused += 1;
             }
         }
 
         if let Some(search_path) = git_history_search_path(event) {
-            let impacted = search_path.is_some_and(|path| {
-                events[i + 1..]
-                    .iter()
-                    .any(|later| is_edit(later) && payload_path(later) == Some(path))
-            });
+            let impacted = search_path
+                .map(|path| {
+                    partner_event_touches(events, i, Side::Later, path, Partner::EditSamePath)
+                })
+                .unwrap_or(false);
             if !impacted {
                 metrics.git_history_searches_unused += 1;
             }
@@ -812,6 +871,371 @@ mod tests {
         let metrics = context_metrics(&events);
         // The search for a.rs paid off (patched later); b.rs did not.
         assert_eq!(metrics.git_history_searches_unused, 1);
+    }
+
+    // ── gap-filling: counters the existing tests never assert ──
+
+    /// `success` is accepted as well as `passed`, and a payload carrying
+    /// neither is a non-pass. Nothing pinned the alias, so dropping it was
+    /// invisible.
+    #[test]
+    fn a_test_result_marked_success_also_marks_the_correct_implementation() {
+        let s = "session-alias";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::TestResult,
+                None,
+                tokens(40),
+                serde_json::json!({"success": true}),
+            ),
+            event(
+                1,
+                s,
+                EventType::TestResult,
+                None,
+                tokens(60),
+                serde_json::json!({"ok": true}),
+            ),
+        ];
+        let metrics = context_metrics(&events);
+        // The `success` event is the first passing one: 40 tokens in.
+        assert_eq!(metrics.tokens_at_first_correct_implementation, 40);
+    }
+
+    /// A `tool_call` with the same payload but a *different tool* is not a
+    /// repeat. The key is `(tool, payload)`, and only the payload axis was
+    /// exercised.
+    #[test]
+    fn a_repeated_payload_under_a_different_tool_is_not_redundant() {
+        let s = "session-toolkey";
+        let payload = serde_json::json!({"command": "ls"});
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::ToolCall,
+                Some("shell"),
+                tokens(0),
+                payload.clone(),
+            ),
+            event(
+                1,
+                s,
+                EventType::ToolCall,
+                Some("editor"),
+                tokens(0),
+                payload,
+            ),
+        ];
+        assert_eq!(context_metrics(&events).redundant_tool_invocations, 0);
+    }
+
+    /// A missing `tool` is treated as the empty string, so two tool-less calls
+    /// with the same payload *are* repeats of each other.
+    ///
+    /// The third event is the point: a tool literally named `none` must NOT be
+    /// conflated with the absence of a tool. A default of `"none"` rather than
+    /// `""` would collapse the two and pass a two-event version of this test.
+    #[test]
+    fn an_absent_tool_is_not_the_tool_named_none() {
+        let s = "session-notool";
+        let payload = serde_json::json!({"q": "x"});
+        let events = vec![
+            event(0, s, EventType::ToolCall, None, tokens(0), payload.clone()),
+            event(1, s, EventType::ToolCall, None, tokens(0), payload.clone()),
+            event(2, s, EventType::ToolCall, Some("none"), tokens(0), payload),
+        ];
+        assert_eq!(
+            context_metrics(&events).redundant_tool_invocations,
+            1,
+            "the two tool-less calls repeat each other; `none` is a different tool"
+        );
+    }
+
+    /// A `file_patch` counts as a useful edit, so it marks the first useful
+    /// edit and contributes useful tokens — the existing useful-edit test only
+    /// used `file_write`.
+    #[test]
+    fn a_patch_counts_as_a_useful_edit() {
+        let s = "session-patch-edit";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::FileRead,
+                None,
+                tokens(100),
+                serde_json::json!({"path": "src/a.rs"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FilePatch,
+                None,
+                tokens(50),
+                serde_json::json!({"path": "src/a.rs"}),
+            ),
+        ];
+        let metrics = context_metrics(&events);
+        assert_eq!(
+            metrics.files_read_unused, 0,
+            "the read was referenced later"
+        );
+        assert_eq!(metrics.useful_context_tokens, 150);
+        // The useful edit is event 1, so everything before it counts.
+        assert_eq!(metrics.context_before_first_useful_edit_tokens, 100);
+    }
+
+    /// An edit to a path that was never read is not useful, so it does not
+    /// become the first useful edit and the whole session counts as "before"
+    /// it.
+    #[test]
+    fn an_edit_to_an_unread_path_is_not_useful() {
+        let s = "session-unread-edit";
+        let events = vec![event(
+            0,
+            s,
+            EventType::FileWrite,
+            None,
+            tokens(70),
+            serde_json::json!({"path": "src/new.rs"}),
+        )];
+        let metrics = context_metrics(&events);
+        assert_eq!(metrics.context_before_first_useful_edit_tokens, 70);
+        assert_eq!(
+            metrics.useful_context_tokens, 70,
+            "every write counts as useful even when its path was never read"
+        );
+    }
+
+    /// A payload with no `path` is skipped entirely by the read and edit
+    /// passes: neither useful nor counted as an unused read.
+    #[test]
+    fn a_pathless_read_is_not_counted_as_unused() {
+        let s = "session-nopath";
+        let events = vec![event(
+            0,
+            s,
+            EventType::FileRead,
+            None,
+            tokens(10),
+            serde_json::json!({"note": "no path here"}),
+        )];
+        let metrics = context_metrics(&events);
+        assert_eq!(
+            metrics.files_read_unused, 0,
+            "a read with no path cannot be judged, so it is not counted"
+        );
+    }
+
+    /// A directory enumeration matches a later edit only when the edit's path
+    /// is *under* the directory. A sibling with a shared prefix does not
+    /// count.
+    #[test]
+    fn a_directory_match_requires_the_path_to_be_under_it() {
+        let s = "session-dirprefix";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::CommandRun,
+                Some("shell"),
+                tokens(0),
+                serde_json::json!({"command": "ls src", "directory": "src"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FileWrite,
+                None,
+                tokens(0),
+                serde_json::json!({"path": "srcextra/x.rs"}),
+            ),
+        ];
+        assert_eq!(
+            context_metrics(&events).directories_enumerated_unused,
+            1,
+            "`srcextra` is not under `src`"
+        );
+    }
+
+    /// A git history command that is not `log`/`blame`/`rev-list` is not a
+    /// history search at all, so its unused-ness is not counted.
+    #[test]
+    fn other_git_subcommands_are_not_history_searches() {
+        let s = "session-gitother";
+        let events = vec![event(
+            0,
+            s,
+            EventType::CommandRun,
+            Some("shell"),
+            tokens(0),
+            serde_json::json!({"command": "git status", "path": "src/a.rs"}),
+        )];
+        assert_eq!(context_metrics(&events).git_history_searches_unused, 0);
+    }
+
+    /// A non-`command_run` event carrying a `directory` payload is not an
+    /// enumeration.
+    #[test]
+    fn a_directory_payload_on_a_non_command_is_not_an_enumeration() {
+        let s = "session-dirwrongtype";
+        let events = vec![event(
+            0,
+            s,
+            EventType::FileRead,
+            None,
+            tokens(0),
+            serde_json::json!({"directory": "src", "path": "src/a.rs"}),
+        )];
+        assert_eq!(context_metrics(&events).directories_enumerated_unused, 0);
+    }
+
+    /// `git_history_search_path` returns `Option<Option<&str>>`, and the inner
+    /// `None` is a real case: a history search whose payload names no `path`.
+    /// Such a search cannot have impact, so it counts as unused. Treating that
+    /// as "impacted" is invisible unless this case exists.
+    #[test]
+    fn a_history_search_with_no_path_payload_has_no_impact() {
+        let s = "session-gitnopath";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::CommandRun,
+                Some("shell"),
+                tokens(0),
+                serde_json::json!({"command": "git log --oneline"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FileWrite,
+                None,
+                tokens(0),
+                serde_json::json!({"path": "src/a.rs"}),
+            ),
+        ];
+        assert_eq!(
+            context_metrics(&events).git_history_searches_unused,
+            1,
+            "a search with no path to match cannot have paid off"
+        );
+    }
+
+    /// The exact-equality and under-directory relations differ for a path
+    /// strictly inside the directory, and agree only when the two are equal.
+    /// The existing directory test covers the strictly-under case; this pins
+    /// the other half, so collapsing both relations to one is not invisible.
+    #[test]
+    fn a_write_to_the_directory_itself_counts_as_using_it() {
+        let s = "session-direxact";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::CommandRun,
+                Some("shell"),
+                tokens(0),
+                serde_json::json!({"command": "ls src", "directory": "src"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FileWrite,
+                None,
+                tokens(0),
+                serde_json::json!({"path": "src"}),
+            ),
+        ];
+        assert_eq!(
+            context_metrics(&events).directories_enumerated_unused,
+            0,
+            "`path_under_directory` admits an exact match"
+        );
+    }
+
+    /// A git search matches on *exact* path equality, not on containment. A
+    /// search for `src` that is paid off by a write to `src/a.rs` still counts
+    /// as unused — the two path relations are genuinely different, and only
+    /// this direction was unpinned.
+    #[test]
+    fn a_history_search_matches_the_exact_path_it_searched() {
+        let s = "session-gitscope";
+        let events = vec![
+            event(
+                0,
+                s,
+                EventType::CommandRun,
+                Some("shell"),
+                tokens(0),
+                serde_json::json!({"command": "git log -- src", "path": "src"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FileWrite,
+                None,
+                tokens(0),
+                serde_json::json!({"path": "src/a.rs"}),
+            ),
+        ];
+        assert_eq!(
+            context_metrics(&events).git_history_searches_unused,
+            1,
+            "the search named `src`, the write touched `src/a.rs`: not the same path"
+        );
+
+        // And the converse, which is what actually distinguishes the two
+        // relations: a write to exactly `src` DOES pay off a search for `src`,
+        // because the match is equality and not containment.
+        let exact = vec![
+            event(
+                0,
+                s,
+                EventType::CommandRun,
+                Some("shell"),
+                tokens(0),
+                serde_json::json!({"command": "git log -- src", "path": "src"}),
+            ),
+            event(
+                1,
+                s,
+                EventType::FileWrite,
+                None,
+                tokens(0),
+                serde_json::json!({"path": "src"}),
+            ),
+        ];
+        assert_eq!(
+            context_metrics(&exact).git_history_searches_unused,
+            0,
+            "an exact path match is an impact, unlike the under-directory relation"
+        );
+    }
+
+    /// Repeated reads of one path are counted once per read beyond the first,
+    /// so three reads of one path and two of another is 2 + 1.
+    #[test]
+    fn repeated_reads_are_counted_per_path_beyond_the_first() {
+        let s = "session-repeats";
+        let mut events = Vec::new();
+        for (i, path) in ["a.rs", "a.rs", "a.rs", "b.rs", "b.rs"]
+            .into_iter()
+            .enumerate()
+        {
+            events.push(event(
+                i as u32,
+                s,
+                EventType::FileRead,
+                None,
+                tokens(0),
+                serde_json::json!({"path": path}),
+            ));
+        }
+        assert_eq!(context_metrics(&events).repeated_file_reads, 3);
     }
 
     // ── build_graph over stored sessions (real database, no mocks) ──
