@@ -346,67 +346,71 @@ impl ThrashDetector {
     pub fn observe(&mut self, event: &StepEvent) -> Vec<ThrashFinding> {
         let mut findings = Vec::new();
 
+        // Four of the six loop shapes are the same shape: derive a key from the
+        // action, bump its counter, and report when the counter crosses a
+        // threshold. The sweep reported that as REPEATED_STRUCTURE (issue
+        // #4696). `count` is the one place the bump-and-compare lives, and the
+        // per-signal differences — which counter, which threshold, whether the
+        // bound is inclusive, and the evidence text — are the four arguments.
+        //
+        // `Read` is handled separately below: it is the only action whose
+        // counter can be *cleared* rather than merely incremented.
         match &event.action {
             EditAction::Read { path } => {
                 if event.recorded_finding {
                     self.reads_without_findings.remove(path);
                 } else {
-                    let count = self.reads_without_findings.entry(path.clone()).or_insert(0);
-                    *count += 1;
-                    if *count >= self.thresholds.repeated_reads {
-                        findings.push(ThrashFinding {
-                            signal: ThrashSignal::RepeatedReadsWithoutFindings,
-                            evidence: format!("{path} read {count} times with no finding recorded"),
-                            response: ThrashResponse::SummarizeState,
-                        });
+                    let count = bump(&mut self.reads_without_findings, path);
+                    if count >= self.thresholds.repeated_reads {
+                        findings.push(finding(
+                            ThrashSignal::RepeatedReadsWithoutFindings,
+                            format!("{path} read {count} times with no finding recorded"),
+                            ThrashResponse::SummarizeState,
+                        ));
                     }
                 }
             }
             EditAction::Search { query } => {
-                let normalized = normalize_query(query);
-                let count = self.searches.entry(normalized.clone()).or_insert(0);
-                *count += 1;
-                if *count >= self.thresholds.equivalent_searches {
-                    findings.push(ThrashFinding {
-                        signal: ThrashSignal::EquivalentSearches,
-                        evidence: format!("equivalent search '{normalized}' issued {count} times"),
-                        response: ThrashResponse::ShrinkContext,
-                    });
+                let key = normalize_query(query);
+                let count = bump(&mut self.searches, &key);
+                if count >= self.thresholds.equivalent_searches {
+                    findings.push(finding(
+                        ThrashSignal::EquivalentSearches,
+                        format!("equivalent search '{key}' issued {count} times"),
+                        ThrashResponse::ShrinkContext,
+                    ));
                 }
             }
             EditAction::RunTests { command, .. } => {
                 let key = format!("{command}|{}", event.state_digest);
-                let count = self.tests.entry(key).or_insert(0);
-                *count += 1;
-                if *count > self.thresholds.identical_tests {
-                    findings.push(ThrashFinding {
-                        signal: ThrashSignal::IdenticalTestsWithoutChangedInputs,
-                        evidence: format!("'{command}' run {count} times with unchanged inputs"),
-                        response: ThrashResponse::SummarizeState,
-                    });
+                let count = bump(&mut self.tests, &key);
+                if count > self.thresholds.identical_tests {
+                    findings.push(finding(
+                        ThrashSignal::IdenticalTestsWithoutChangedInputs,
+                        format!("'{command}' run {count} times with unchanged inputs"),
+                        ThrashResponse::SummarizeState,
+                    ));
                 }
             }
             EditAction::Conclude { claim } => {
-                let normalized = normalize_query(claim);
-                let count = self.conclusions.entry(normalized.clone()).or_insert(0);
-                *count += 1;
-                if *count > self.thresholds.repeated_conclusions {
-                    findings.push(ThrashFinding {
-                        signal: ThrashSignal::RepeatedConclusions,
-                        evidence: format!("conclusion '{normalized}' re-proved {count} times"),
-                        response: ThrashResponse::CleanFork,
-                    });
+                let key = normalize_query(claim);
+                let count = bump(&mut self.conclusions, &key);
+                if count > self.thresholds.repeated_conclusions {
+                    findings.push(finding(
+                        ThrashSignal::RepeatedConclusions,
+                        format!("conclusion '{key}' re-proved {count} times"),
+                        ThrashResponse::CleanFork,
+                    ));
                 }
             }
             EditAction::Edit { path, .. } => {
-                let count = self.edit_counts.entry(path.clone()).or_insert(0);
-                *count += 1;
-                if *count > self.thresholds.edit_revert_cycles * 2 {
-                    findings.push(ThrashFinding {
-                        signal: ThrashSignal::EditRevertCycle,
-                        evidence: format!("{path} edited {count} times in one execution"),
-                        response: ThrashResponse::EscalateBudget,
-                    });
+                let count = bump(&mut self.edit_counts, path);
+                if count > self.thresholds.edit_revert_cycles * 2 {
+                    findings.push(finding(
+                        ThrashSignal::EditRevertCycle,
+                        format!("{path} edited {count} times in one execution"),
+                        ThrashResponse::EscalateBudget,
+                    ));
                 }
             }
             EditAction::Create { .. } => {}
@@ -424,15 +428,35 @@ impl ThrashDetector {
                 .cumulative_tokens
                 .saturating_sub(self.tokens_at_last_transition);
             if spent >= self.thresholds.tokens_without_transition {
-                findings.push(ThrashFinding {
-                    signal: ThrashSignal::TokenGrowthWithoutStateTransition,
-                    evidence: format!("{spent} tokens spent without a state transition"),
-                    response: ThrashResponse::CoordinatorIntervention,
-                });
+                findings.push(finding(
+                    ThrashSignal::TokenGrowthWithoutStateTransition,
+                    format!("{spent} tokens spent without a state transition"),
+                    ThrashResponse::CoordinatorIntervention,
+                ));
             }
         }
 
         findings
+    }
+}
+
+/// Increment one loop counter and return its new value.
+///
+/// Every counter in `ThrashDetector` is a `BTreeMap<String, usize>` bumped the
+/// same way; this is that operation once.
+fn bump(counters: &mut BTreeMap<String, usize>, key: &str) -> usize {
+    let count = counters.entry(key.to_string()).or_insert(0);
+    *count += 1;
+    *count
+}
+
+/// Build a finding from its three parts. Kept separate so the call sites read
+/// as signal + evidence + response rather than a six-line struct literal each.
+fn finding(signal: ThrashSignal, evidence: String, response: ThrashResponse) -> ThrashFinding {
+    ThrashFinding {
+        signal,
+        evidence,
+        response,
     }
 }
 

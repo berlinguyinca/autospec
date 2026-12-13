@@ -278,6 +278,300 @@ fn identical_tests_with_unchanged_inputs_are_detected() {
         .any(|finding| finding.signal == ThrashSignal::IdenticalTestsWithoutChangedInputs));
 }
 
+/// The conclusion key is normalized the way the search key is, so a claim
+/// re-proved with different spacing or casing still counts as the same one.
+/// Nothing exercised this: the existing test only ever used one spelling.
+#[test]
+fn an_equivalently_worded_conclusion_still_counts_as_re_proved() {
+    let mut detector = ThrashDetector::with_defaults();
+    let mut seen = Vec::new();
+
+    // The finding fires on the third equivalent claim, so each observation has
+    // to be collected — an earlier version of this test only looked at the
+    // fourth and missed it.
+    for (i, claim) in [
+        "the parser is the cause",
+        "The   Parser Is  The Cause",
+        "THE PARSER IS THE CAUSE",
+        "parser   is the cause",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let findings = detector.observe(&step(
+            EditAction::Conclude {
+                claim: claim.to_string(),
+            },
+            false,
+            10 * u64::try_from(i).unwrap() + 10,
+            "s1",
+        ));
+        seen.extend(findings);
+    }
+
+    assert!(
+        seen.iter()
+            .any(|finding| finding.signal == ThrashSignal::RepeatedConclusions),
+        "differently-worded but equivalent claims must count together"
+    );
+}
+
+/// The converse: claims that are genuinely different must not accumulate.
+/// Without this, a detector that keyed on a constant would still fire.
+#[test]
+fn unrelated_conclusions_do_not_accumulate() {
+    let mut detector = ThrashDetector::with_defaults();
+
+    for claim in [
+        "the parser is the cause",
+        "the cache is stale",
+        "the schema drifted",
+        "the clock is off",
+    ] {
+        let findings = detector.observe(&step(
+            EditAction::Conclude {
+                claim: claim.to_string(),
+            },
+            false,
+            10,
+            "s1",
+        ));
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.signal != ThrashSignal::RepeatedConclusions),
+            "{claim} is a distinct conclusion and must not trigger"
+        );
+    }
+}
+
+/// The edit counter had no test at all. `edit_revert_cycles * 2` is the
+/// threshold, so with the default of 2 the finding fires on the 5th edit.
+#[test]
+fn repeated_edits_to_one_path_are_detected() {
+    let mut detector = ThrashDetector::with_defaults();
+    let edit = || EditAction::Edit {
+        path: "src/a.rs".to_string(),
+        lines: 1,
+    };
+
+    for tokens in [10, 20, 30, 40] {
+        let findings = detector.observe(&step(edit(), false, tokens, "s1"));
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.signal != ThrashSignal::EditRevertCycle),
+            "no finding before the 5th edit (got one at {tokens} tokens)"
+        );
+    }
+
+    let findings = detector.observe(&step(edit(), false, 50, "s1"));
+    let finding = findings
+        .iter()
+        .find(|f| f.signal == ThrashSignal::EditRevertCycle)
+        .expect("the 5th edit to one path is an edit-revert cycle");
+    assert_eq!(finding.response, ThrashResponse::EscalateBudget);
+}
+
+/// Edits to *different* paths do not accumulate into one finding. Without this,
+/// a mutation that keyed the counter globally rather than per-path would pass.
+#[test]
+fn edits_to_different_paths_do_not_accumulate() {
+    let mut detector = ThrashDetector::with_defaults();
+
+    // Five distinct paths, so a globally-keyed counter would pass the
+    // edit-revert threshold (default 2 * 2 = 4) even though no single path was
+    // edited twice.
+    for path in ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"] {
+        let findings = detector.observe(&step(
+            EditAction::Edit {
+                path: path.to_string(),
+                lines: 1,
+            },
+            false,
+            10,
+            "s1",
+        ));
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.signal != ThrashSignal::EditRevertCycle),
+            "each path is counted separately, so {path} alone must not trigger"
+        );
+    }
+}
+
+/// A read that records a finding clears the counter for that path. The
+/// existing test asserts the counter goes away but cannot tell whether it was
+/// reset or never counted, so a detector that ignored `recorded_finding`
+/// entirely still passed.
+#[test]
+fn a_recorded_finding_clears_only_its_own_path() {
+    let mut detector = ThrashDetector::with_defaults();
+    let read = |path: &str| EditAction::Read {
+        path: path.to_string(),
+    };
+
+    // Two unrecorded reads on `a.rs`, then a recorded one.
+    detector.observe(&step(read("a.rs"), false, 10, "s1"));
+    detector.observe(&step(read("a.rs"), true, 20, "s2"));
+    // Two more unrecorded — still under the threshold of 3 because the counter
+    // restarted at the recorded read.
+    detector.observe(&step(read("a.rs"), false, 30, "s3"));
+
+    let findings = detector.observe(&step(read("a.rs"), false, 40, "s4"));
+    assert!(
+        findings.is_empty(),
+        "the recorded read must reset the count: {:?}",
+        findings
+    );
+
+    // A different path is unaffected by `a.rs`'s reset.
+    let mut other = ThrashDetector::with_defaults();
+    other.observe(&step(read("a.rs"), false, 10, "s1"));
+    other.observe(&step(read("a.rs"), false, 20, "s2"));
+    let findings = other.observe(&step(read("b.rs"), false, 30, "s3"));
+    assert!(
+        findings.is_empty(),
+        "`b.rs` has its own counter, at 1: {:?}",
+        findings
+    );
+}
+
+/// Each signal is paired with a response, and the pairing is what the
+/// coordinator acts on. Nothing asserted the pairing for searches, so
+/// swapping `ShrinkContext` for another response was invisible.
+#[test]
+fn each_signal_carries_its_documented_response() {
+    let mut detector = ThrashDetector::with_defaults();
+    let search = || EditAction::Search {
+        query: "same query".to_string(),
+    };
+    let run = || EditAction::RunTests {
+        command: "cargo test".to_string(),
+        passed: false,
+    };
+    let conclude = || EditAction::Conclude {
+        claim: "the same claim".to_string(),
+    };
+    let edit = || EditAction::Edit {
+        path: "src/a.rs".to_string(),
+        lines: 1,
+    };
+
+    let mut seen: Vec<(ThrashSignal, ThrashResponse)> = Vec::new();
+    for tokens in 1..=6u64 {
+        for action in [search(), run(), conclude(), edit()] {
+            for finding in detector.observe(&step(action, false, tokens * 10, "s1")) {
+                seen.push((finding.signal.clone(), finding.response.clone()));
+            }
+        }
+    }
+
+    let expected = [
+        (
+            ThrashSignal::EquivalentSearches,
+            ThrashResponse::ShrinkContext,
+        ),
+        (
+            ThrashSignal::IdenticalTestsWithoutChangedInputs,
+            ThrashResponse::SummarizeState,
+        ),
+        (ThrashSignal::RepeatedConclusions, ThrashResponse::CleanFork),
+        (
+            ThrashSignal::EditRevertCycle,
+            ThrashResponse::EscalateBudget,
+        ),
+    ];
+    for (signal, response) in expected {
+        let observed = seen
+            .iter()
+            .find(|(s, _)| *s == signal)
+            .unwrap_or_else(|| panic!("{signal:?} never fired"));
+        assert_eq!(observed.1, response, "{signal:?} must carry {response:?}");
+    }
+}
+
+/// The evidence string is what an operator reads, so the count and the key in
+/// it must be the ones that triggered the finding.
+#[test]
+fn evidence_text_names_the_key_and_the_count() {
+    let mut detector = ThrashDetector::with_defaults();
+    let read = || EditAction::Read {
+        path: "src/a.rs".to_string(),
+    };
+
+    detector.observe(&step(read(), false, 10, "s1"));
+    detector.observe(&step(read(), false, 20, "s2"));
+    let findings = detector.observe(&step(read(), false, 30, "s3"));
+
+    let evidence = &findings
+        .iter()
+        .find(|f| f.signal == ThrashSignal::RepeatedReadsWithoutFindings)
+        .expect("repeated reads detected")
+        .evidence;
+    assert!(
+        evidence.contains("src/a.rs"),
+        "evidence must name the path: {evidence}"
+    );
+    assert!(
+        evidence.contains('3'),
+        "evidence must carry the count: {evidence}"
+    );
+
+    let mut edited = ThrashDetector::with_defaults();
+    for tokens in 1..=5u64 {
+        let findings = edited.observe(&step(
+            EditAction::Edit {
+                path: "src/b.rs".to_string(),
+                lines: 1,
+            },
+            false,
+            tokens * 10,
+            "s1",
+        ));
+        if let Some(finding) = findings
+            .iter()
+            .find(|f| f.signal == ThrashSignal::EditRevertCycle)
+        {
+            assert!(
+                finding.evidence.contains("src/b.rs"),
+                "evidence must name the path: {}",
+                finding.evidence
+            );
+            assert!(
+                finding.evidence.contains('5'),
+                "evidence must carry the count: {}",
+                finding.evidence
+            );
+            break;
+        }
+    }
+
+    let mut searched = ThrashDetector::with_defaults();
+    for tokens in 1..=3u64 {
+        let findings = searched.observe(&step(
+            EditAction::Search {
+                query: "queue parser".to_string(),
+            },
+            false,
+            tokens * 10,
+            "s1",
+        ));
+        if let Some(finding) = findings
+            .iter()
+            .find(|f| f.signal == ThrashSignal::EquivalentSearches)
+        {
+            assert!(
+                finding.evidence.contains("queue parser"),
+                "evidence must name the query: {}",
+                finding.evidence
+            );
+            break;
+        }
+    }
+}
+
 #[test]
 fn a_re_proved_conclusion_triggers_a_clean_fork() {
     let mut detector = ThrashDetector::with_defaults();
