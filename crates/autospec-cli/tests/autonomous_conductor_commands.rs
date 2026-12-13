@@ -29,6 +29,31 @@ use autonomous_conductor_process::{
 const EXECUTOR_CLAIM_ID: &str = "claim-generation-42";
 const EXECUTOR_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PREMERGE_RECEIPT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// Expected strings in the autonomous help output.
+mod help_markers {
+    pub const FOLLOW: &str = "--follow";
+    pub const DETACH: &str = "--detach";
+    pub const FOREGROUND: &str = "--foreground";
+    pub const DEFAULT: &str = "default";
+    pub const DETACHED_AND_SUPERVISED: &str = "detached and supervised";
+    pub const CTRL_C_DETACHES: &str = "Ctrl-C detaches only the follower";
+    pub const CALLER_OWNED: &str = "caller-owned";
+}
+
+/// Expected strings in the autonomous start error output.
+mod start_errors {
+    pub const MUTUALLY_EXCLUSIVE: &str = "--follow, --detach, and --foreground are mutually exclusive";
+    pub const FORCE_WITH_FOLLOW: &str = "--force cannot be combined with --follow; use autospec autonomous restart --force";
+    pub const LAUNCH_MODES_VALID_ONLY_WITH_START: &str = "launch modes are valid only with autospec autonomous start, not status";
+}
+
+/// Expected strings in the autonomous scan output.
+mod scan_markers {
+    pub const ACTION_SCAN: &str = "action=scan";
+    pub const REASON_INTEGRATION_BASE_DIRTY: &str = "reason=integration_base_dirty";
+    pub const REASON_EXECUTOR_RECEIPT_FAILED: &str = "reason=executor_receipt_failed";
+}
 #[cfg(target_os = "linux")]
 #[path = "support/foreground_fixture_git.rs"]
 mod foreground_fixture_git;
@@ -142,13 +167,13 @@ fn autonomous_help_documents_all_start_modes() {
         .output()
         .expect("print autonomous help");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("--follow"));
-    assert!(stdout.contains("--detach"));
-    assert!(stdout.contains("--foreground"));
-    assert!(stdout.contains("default"));
-    assert!(stdout.contains("detached and supervised"));
-    assert!(stdout.contains("Ctrl-C detaches only the follower"));
-    assert!(stdout.contains("caller-owned"));
+    assert!(stdout.contains(help_markers::FOLLOW));
+    assert!(stdout.contains(help_markers::DETACH));
+    assert!(stdout.contains(help_markers::FOREGROUND));
+    assert!(stdout.contains(help_markers::DEFAULT));
+    assert!(stdout.contains(help_markers::DETACHED_AND_SUPERVISED));
+    assert!(stdout.contains(help_markers::CTRL_C_DETACHES));
+    assert!(stdout.contains(help_markers::CALLER_OWNED));
 }
 
 #[test]
@@ -161,7 +186,7 @@ fn start_rejects_conflicting_launch_modes_before_mutation() {
         .expect("reject conflicting modes");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("--follow, --detach, and --foreground are mutually exclusive"));
+        .contains(start_errors::MUTUALLY_EXCLUSIVE));
     assert!(!fixture.operator.exists());
 }
 
@@ -190,7 +215,7 @@ fn launch_modes_reject_non_start_subcommands_before_mutation() {
         .expect("reject launch mode on status");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr)
-        .contains("launch modes are valid only with autospec autonomous start, not status"));
+        .contains(start_errors::LAUNCH_MODES_VALID_ONLY_WITH_START));
     assert!(!fixture.operator.exists());
 }
 
@@ -732,10 +757,10 @@ fn dirty_integration_base_costs_a_continuous_cycle_instead_of_the_run() {
         .expect("read dirty integration status");
     let stdout = String::from_utf8_lossy(&status.stdout);
     assert!(status.status.success(), "{stdout}");
-    assert!(stdout.contains("action=scan"), "{stdout}");
-    assert!(stdout.contains("reason=integration_base_dirty"), "{stdout}");
+    assert!(stdout.contains(scan_markers::ACTION_SCAN), "{stdout}");
+    assert!(stdout.contains(scan_markers::REASON_INTEGRATION_BASE_DIRTY), "{stdout}");
     assert!(
-        !stdout.contains("reason=executor_receipt_failed"),
+        !stdout.contains(scan_markers::REASON_EXECUTOR_RECEIPT_FAILED),
         "{stdout}"
     );
 }
