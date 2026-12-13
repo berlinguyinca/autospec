@@ -219,32 +219,10 @@ pub fn visibility(host: Platform, struct_name: &str, sites: &[ConstructionSite])
 pub fn predicate_platforms(inner: &str) -> Option<Vec<Platform>> {
     let inner = inner.trim();
     if let Some(body) = strip_delimited(inner, "any(") {
-        let mut set: BTreeSet<Platform> = BTreeSet::new();
-        let mut saw_platform = false;
-        for term in split_top_level(body) {
-            if let Some(scope) = predicate_platforms(&term) {
-                saw_platform = true;
-                set.extend(scope);
-            }
-        }
-        return if saw_platform {
-            Some(set.into_iter().collect())
-        } else {
-            None
-        };
+        return fold_terms(body, SetOp::Union);
     }
     if let Some(body) = strip_delimited(inner, "all(") {
-        let mut acc: Option<BTreeSet<Platform>> = None;
-        for term in split_top_level(body) {
-            if let Some(scope) = predicate_platforms(&term) {
-                let s: BTreeSet<Platform> = scope.into_iter().collect();
-                acc = Some(match acc {
-                    None => s,
-                    Some(a) => a.intersection(&s).copied().collect(),
-                });
-            }
-        }
-        return acc.map(|s| s.into_iter().collect());
+        return fold_terms(body, SetOp::Intersection);
     }
     if let Some(body) = strip_delimited(inner, "not(") {
         let scope = predicate_platforms(body)?;
@@ -252,6 +230,37 @@ pub fn predicate_platforms(inner: &str) -> Option<Vec<Platform>> {
         return Some(complement(&set));
     }
     parse_platform_predicate(inner).map(|s| s.compiles_on)
+}
+
+/// How a composition combines the platform scope of its terms.
+#[derive(Clone, Copy)]
+enum SetOp {
+    Union,
+    Intersection,
+}
+
+/// Fold the platform scope of every term in `body` with `op`, skipping the
+/// terms that classify to no platform set.
+///
+/// This is the whole of what `any(...)` and `all(...)` did inline: walk the
+/// top-level terms, keep the ones that restrict platforms, and combine. The
+/// distinction the sweep flagged — a `saw_platform` flag versus an `Option`
+/// accumulator — is the same thing seen twice: `Some(empty)` and `None` both
+/// mean "nothing was determined". `Option` states it once.
+fn fold_terms(body: &str, op: SetOp) -> Option<Vec<Platform>> {
+    let mut acc: Option<BTreeSet<Platform>> = None;
+    for term in split_top_level(body) {
+        let Some(scope) = predicate_platforms(&term) else {
+            continue;
+        };
+        let scope: BTreeSet<Platform> = scope.into_iter().collect();
+        acc = Some(match (&acc, op) {
+            (None, _) => scope,
+            (Some(prev), SetOp::Union) => prev.union(&scope).copied().collect(),
+            (Some(prev), SetOp::Intersection) => prev.intersection(&scope).copied().collect(),
+        });
+    }
+    acc.map(|set| set.into_iter().collect())
 }
 
 // --- predicate helpers -----------------------------------------------------
