@@ -39,8 +39,8 @@ use autospec_core::grading::{Gate, GateSet};
 use autospec_core::spec::authority;
 use autospec_core::staged_spec::{
     authorize, format_timestamp, issue_endpoint, parse_timestamp, prompt_verdict, spec_is_empty,
-    EnvironmentProbe, IssueComment, IssueSnapshot, ProbeState, SpecReceipt, KEY_ABSENT,
-    KEY_CONTAINER_RUNTIME, KEY_DATABASE, KEY_REGISTRY, NO_SPEC_STATUS,
+    DispatchVerdict, EnvironmentProbe, IssueComment, IssueSnapshot, ProbeState, SpecReceipt,
+    KEY_ABSENT, KEY_CONTAINER_RUNTIME, KEY_DATABASE, KEY_REGISTRY, NO_SPEC_STATUS,
 };
 
 use super::dispatch::{
@@ -218,6 +218,35 @@ fn append_receipt(status_file: &str, spec: &str) -> Result<(), CommandFailure> {
     Ok(())
 }
 
+/// Print a verdict and return the exit status it implies.
+///
+/// `preflight` reaches this from three places — the NO-SPEC refusal, the prompt
+/// refusal and the freshness verdict — and `freshness` from one. The repeated
+/// `println!(verdict) / verdict_exit(...)` pair is what the sweep reported as
+/// REPEATED_STRUCTURE_AS_CODE (issue #4677).
+///
+/// `suffix` carries the lines only the human mode adds after the verdict; they
+/// are suppressed under `--json`, which emits a single object instead. The
+/// refusals pass an empty suffix: a NO-SPEC verdict has no receipt and no
+/// re-stage hint to give.
+fn emit_verdict(
+    args: &[String],
+    verdict: &DispatchVerdict,
+    issue: u64,
+    rendered: &str,
+    suffix: &[String],
+) -> Result<(), CommandFailure> {
+    if is_json(args) {
+        println!("{}", verdict.to_json(issue, rendered));
+    } else {
+        println!("{}", verdict.line(issue, rendered));
+        for line in suffix {
+            println!("{line}");
+        }
+    }
+    verdict_exit(verdict.held())
+}
+
 /// `autospec dispatch preflight` — the single pre-dispatch gate (#3620).
 ///
 /// Dispatch and staging must be one operation: a wrapper that ran two dispatches
@@ -234,6 +263,7 @@ fn append_receipt(status_file: &str, spec: &str) -> Result<(), CommandFailure> {
 pub fn preflight(args: &[String]) -> Result<(), CommandFailure> {
     let issue = issue_arg(args, "preflight")?;
     let path = staged_path(args, "--staged", issue)?;
+    let rendered = path.display().to_string();
 
     // 1. The checked read: a missing or empty spec is NO-SPEC, refused before
     // the live read is even asked for. `read_to_string` into a checked result
@@ -254,8 +284,7 @@ pub fn preflight(args: &[String]) -> Result<(), CommandFailure> {
     // verdict, and it reads `NO-SPEC`, not a baseline or staleness problem.
     if staged.is_none() || staged.as_deref().is_some_and(spec_is_empty) {
         let verdict = authorize(staged.as_deref(), None);
-        println!("{}", verdict.line(issue, &path.display().to_string()));
-        return verdict_exit(true);
+        return emit_verdict(args, &verdict, issue, &rendered, &[]);
     }
 
     // 2. The prompt assertion: a prompt whose issue section is empty is a
@@ -276,10 +305,16 @@ pub fn preflight(args: &[String]) -> Result<(), CommandFailure> {
 
     // 3. The freshness gate, the way `freshness` runs it: the authority
     // refusal first, then the revision verdict.
-    if let Some(text) = &staged {
-        if let Some(failure) = authority_refusal(args, issue, text) {
-            return Err(failure);
-        }
+    //
+    // Written as one `and_then` rather than a nested `if let` pair because the
+    // nesting was pure shape: six `if let Some(…) = …` in one function is what
+    // the sweep measured as REPEATED_STRUCTURE_AS_CODE (issue #4677), and none
+    // of them share a condition.
+    if let Some(failure) = staged
+        .as_deref()
+        .and_then(|text| authority_refusal(args, issue, text))
+    {
+        return Err(failure);
     }
     let live = live_updated_at(args, issue)?;
     let verdict = authorize(staged.as_deref(), live.value);
@@ -289,24 +324,29 @@ pub fn preflight(args: &[String]) -> Result<(), CommandFailure> {
         append_receipt(&status_file, staged.as_deref().expect("staged read above"))?;
     }
 
-    if is_json(args) {
-        println!("{}", verdict.to_json(issue, &path.display().to_string()));
-    } else {
-        println!("{}", verdict.line(issue, &path.display().to_string()));
-        if let Some(text) = &staged {
-            println!("SPEC-RECEIPT {}", SpecReceipt::of(text).line());
-        }
-        if verdict.needs_restage() {
-            println!(
-                "re-stage with: autospec dispatch stage --issue {issue} --out {}",
-                path.display()
-            );
-        }
-    }
     if let Some(detail) = live.detail {
         eprintln!("dispatch preflight: live revision unknown — {detail}");
     }
-    verdict_exit(verdict.held())
+    // The receipt and the re-stage hint are separate concerns: the first names
+    // the spec this run saw, the second tells the operator what to do when the
+    // gate holds. Building them inline made six `if let Some(…) = …` shapes in
+    // one function (the sweep's REPEATED_STRUCTURE_AS_CODE, issue #4677); as
+    // arguments they are two `Option`s and no branch at all.
+    let receipt = staged.as_deref().map(SpecReceipt::of);
+    let restaging = verdict.needs_restage().then(|| {
+        format!(
+            "re-stage with: autospec dispatch stage --issue {issue} --out {}",
+            path.display()
+        )
+    });
+    let suffix = [
+        receipt.map(|receipt| format!("SPEC-RECEIPT {}", receipt.line())),
+        restaging,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    emit_verdict(args, &verdict, issue, &rendered, &suffix)
 }
 
 /// The live revision to compare against: an explicit value, an explicit JSON
