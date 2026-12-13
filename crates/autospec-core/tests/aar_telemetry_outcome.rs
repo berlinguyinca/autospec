@@ -180,6 +180,264 @@ fn regressions_and_human_corrections_reduce_quality() {
         .any(|reason| reason.contains("regression")));
 }
 
+/// The reason lines are the audit trail: they are what an operator reads to
+/// understand a score. Each quality axis contributes one, carrying the weight
+/// that was applied, so the text must name the axis and the number must match.
+#[test]
+fn each_quality_axis_emits_its_own_labelled_reason() {
+    let score = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            tests_passed: true,
+            review_passed: true,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals {
+            acceptance_criteria_total: 2,
+            acceptance_criteria_met: 1,
+            ..OutcomeSignals::default()
+        },
+    );
+
+    assert!(
+        score
+            .reasons
+            .contains(&"task succeeded (+0.40)".to_string()),
+        "reasons: {:?}",
+        score.reasons
+    );
+    assert!(
+        score.reasons.contains(&"tests passed (+0.20)".to_string()),
+        "reasons: {:?}",
+        score.reasons
+    );
+    assert!(
+        score
+            .reasons
+            .contains(&"independent review passed (+0.20)".to_string()),
+        "reasons: {:?}",
+        score.reasons
+    );
+    assert!(
+        score
+            .reasons
+            .iter()
+            .any(|r| r.starts_with("acceptance coverage 0.50")),
+        "reasons: {:?}",
+        score.reasons
+    );
+}
+
+/// The cache bonus and the churn penalty are both on the efficiency axis and
+/// neither had a test. Each moves efficiency by a known amount.
+#[test]
+fn cache_hits_raise_and_edit_churn_lowers_efficiency() {
+    // The baseline carries retries so its efficiency sits below the 1.0 clamp.
+    // A clean baseline is already at the clamp, where the cache bonus has no
+    // room to show — which is exactly why this case was missing.
+    let base = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            retries: 2,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals::default(),
+    );
+
+    let cached = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            retries: 2,
+            prompt_tokens: 1_000,
+            cached_prompt_tokens: 500,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals::default(),
+    );
+    assert!(
+        cached.efficiency > base.efficiency,
+        "a 0.50 cache rate must raise efficiency: {} vs {}",
+        cached.efficiency,
+        base.efficiency
+    );
+    assert!(
+        cached
+            .reasons
+            .iter()
+            .any(|r| r.contains("cache hit rate 0.50")),
+        "reasons: {:?}",
+        cached.reasons
+    );
+
+    // Churn is measured against a clean baseline, because the comparison has
+    // to hold everything else constant — the cache baseline above carries
+    // retries, which would confound it.
+    let clean = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals::default(),
+    );
+    let churny = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals {
+            edits: 10,
+            unnecessary_changes: 5,
+            ..OutcomeSignals::default()
+        },
+    );
+    assert!(
+        churny.efficiency < clean.efficiency,
+        "churn 0.50 must lower efficiency: {} vs {}",
+        churny.efficiency,
+        clean.efficiency
+    );
+    assert!(
+        churny.reasons.iter().any(|r| r.contains("edit churn 0.50")),
+        "reasons: {:?}",
+        churny.reasons
+    );
+}
+
+/// Composite is 0.75 quality + 0.25 efficiency. No test asserted that
+/// weighting.
+///
+/// The first version of this test used a high-quality / low-efficiency case and
+/// still let a swapped-weights mutant through — because both axes happened to
+/// land on 0.8, where any weighting gives the same answer. The case below keeps
+/// them far apart (quality 0.4, efficiency 0.1) so the weights are observable.
+#[test]
+fn composite_weights_quality_above_efficiency() {
+    let skewed = score_outcome(
+        // success only, no tests, no review: quality 0.4
+        &ExecutionOutcome {
+            success: true,
+            retries: 6, // efficiency 1.0 - 0.90 = 0.1
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals::default(),
+    );
+
+    assert!(
+        skewed.composite > skewed.efficiency,
+        "quality is weighted more heavily, so composite {} must sit above efficiency {}",
+        skewed.composite,
+        skewed.efficiency
+    );
+    assert!(
+        skewed.composite < skewed.quality,
+        "composite {} must sit below quality {}",
+        skewed.composite,
+        skewed.quality
+    );
+    // The weighting itself. Not an interpolation: 0.75*quality + 0.25*efficiency
+    // is a fixed-weight blend, and asserting it with the axes far apart is what
+    // makes a swapped pair visible.
+    let blended = skewed.quality * 0.75 + skewed.efficiency * 0.25;
+    assert!(
+        (skewed.composite - blended).abs() < 1e-9,
+        "composite {} != 0.75*{} + 0.25*{} = {}",
+        skewed.composite,
+        skewed.quality,
+        skewed.efficiency,
+        blended
+    );
+}
+
+/// Each penalty is a separate table entry with its own weight. A mutant that
+/// zeroes one is invisible unless that signal alone is exercised.
+#[test]
+fn each_penalty_lowers_quality_by_its_own_weight() {
+    let base = score_outcome(
+        &ExecutionOutcome {
+            success: true,
+            ..ExecutionOutcome::default()
+        },
+        &OutcomeSignals::default(),
+    );
+
+    let cases: [(OutcomeSignals, &str, f64); 4] = [
+        (
+            OutcomeSignals {
+                regressions_introduced: 1,
+                ..Default::default()
+            },
+            "regression",
+            0.25,
+        ),
+        (
+            OutcomeSignals {
+                human_corrections: 1,
+                ..Default::default()
+            },
+            "human correction",
+            0.15,
+        ),
+        (
+            OutcomeSignals {
+                policy_violations: 1,
+                ..Default::default()
+            },
+            "policy violation",
+            0.20,
+        ),
+        (
+            // edits 0 keeps the churn penalty out of this comparison.
+            OutcomeSignals {
+                unnecessary_changes: 1,
+                ..Default::default()
+            },
+            "unnecessary change",
+            0.05,
+        ),
+    ];
+
+    for (signals, label, expected_deduction) in cases {
+        let score = score_outcome(
+            &ExecutionOutcome {
+                success: true,
+                ..Default::default()
+            },
+            &signals,
+        );
+        assert!(
+            score.reasons.iter().any(|r| r.contains(label)),
+            "{label} produced no reason line: {:?}",
+            score.reasons
+        );
+        assert!(
+            (score.quality - (base.quality - expected_deduction)).abs() < 1e-9,
+            "{label} at count 1 should deduct {expected_deduction:.2}; quality was {} not {}",
+            score.quality,
+            base.quality - expected_deduction
+        );
+    }
+}
+
+/// Quality floors at 0.0. The four positive axes sum to exactly 1.0, so the
+/// upper clamp is unreachable and only the lower one can bite — when a failure
+/// outweighs whatever success earned.
+#[test]
+fn quality_floors_at_zero_rather_than_going_negative() {
+    let score = score_outcome(
+        &ExecutionOutcome::default(), // nothing earned
+        &OutcomeSignals {
+            policy_violations: 20, // 20 * 0.20 = 4.0 deducted
+            ..OutcomeSignals::default()
+        },
+    );
+
+    assert_eq!(score.quality, 0.0, "quality must floor at 0, not -4.00");
+    assert_eq!(
+        score.efficiency, 1.0,
+        "the floor applies to quality alone, not efficiency"
+    );
+}
+
 #[test]
 fn retries_reduce_efficiency() {
     let score = score_outcome(
