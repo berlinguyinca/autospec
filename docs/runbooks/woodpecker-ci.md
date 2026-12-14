@@ -148,7 +148,7 @@ or the two CIs test different software while both report green.
 | `codex` + `bwrap` | sha256-pinned musl tarball | same |
 | `gitleaks` | sha256-pinned tarball | same |
 | `trivy` | sha256-pinned tarball | same |
-| `semgrep` | **docker image digest** | **not installed — see below** |
+| `semgrep` | Docker image digest | Semgrep 1.173.0 wheel, SHA-256 pinned, installed in a venv |
 | `gh` | preinstalled on the runner | sha256-pinned tarball |
 | `ripgrep` | `sudo apt-get install ripgrep` | sha256-pinned tarball |
 | `yq` | preinstalled on the runner | sha256-pinned tarball |

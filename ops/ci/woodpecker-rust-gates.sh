@@ -90,6 +90,10 @@ RIPGREP_SHA256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
 # with yq, and the suite reports only `[ "$status" -eq 0 ]' failed.
 YQ_VERSION=4.47.1
 YQ_SHA256=7583d471d9bfe88e32005e9d287952382df0469135f691e044443f610d707f4d
+# The Linux x86-64 wheel for Semgrep 1.173.0 from PyPI.
+SEMGREP_WHEEL=semgrep-1.173.0-cp310.cp311.cp312.cp313.cp314.py310.py311.py312.py313.py314-none-manylinux_2_34_x86_64.whl
+SEMGREP_PYPI_PATH=32/ea/dbcdc05e4954be743f8f87a8feb41eabd3a2d13bd34687bfaae864a2c315
+SEMGREP_SHA256=cb21aa06246bdd79d3e9e7f9118ec7baecb1be39cf89c46e07af13b4128d7b79
 # Docker's Debian 13 CLI package and the standalone Compose release asset.
 # Install only the client and plugin. No Docker daemon ships in the CI image.
 DOCKER_CLI_DEB='docker-ce-cli_29.9.3-1~debian.13~trixie_amd64.deb'
@@ -310,24 +314,6 @@ gate_rust_tools() {
     tar -xzf "$tmp/rg.tar.gz" -C "$tmp" "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
     mv -f "$tmp/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg" "$CI_TOOLS/bin/rg"
 
-    # SEMGREP IS NOT INSTALLED, AND NOTHING HERE PRETENDS IT IS.
-    #
-    # build-test pins semgrep as a DOCKER IMAGE DIGEST
-    # (semgrep/semgrep@sha256:44dd022c...) and puts a `docker run` wrapper on
-    # PATH. There is no docker in this image -- ci.def refuses it deliberately
-    # -- and a container runtime is the only way to run that exact artifact.
-    #
-    # The alternatives were considered and rejected, not overlooked:
-    #   * `pip install semgrep==1.173.0` is a DIFFERENT artifact with no
-    #     digest pin. Substituting it silently would mean the two CIs scan
-    #     with different software while both say semgrep.
-    #   * A shim on PATH that satisfies `command -v semgrep` would turn the
-    #     tests that require it green by fabrication. That is the one thing a
-    #     migration must never do.
-    #
-    # So semgrep is absent, the gates that need it are named in the PR body
-    # and in the issue linked from it, and TeamCity is not involved either
-    # way -- this is a GitHub Actions job, and GitHub keeps asserting it.
     echo "-- yq ${YQ_VERSION}"
     curl --fail --location --silent --show-error \
         "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64.tar.gz" \
@@ -336,7 +322,15 @@ gate_rust_tools() {
     tar -xzf "$tmp/yq.tar.gz" -C "$tmp" ./yq_linux_amd64
     mv -f "$tmp/yq_linux_amd64" "$CI_TOOLS/bin/yq"
 
-    echo "-- semgrep: NOT INSTALLED (pinned as a docker image; no docker here)"
+    echo "-- Semgrep 1.173.0 (pinned wheel)"
+    curl --fail --location --silent --show-error \
+        "https://files.pythonhosted.org/packages/$SEMGREP_PYPI_PATH/$SEMGREP_WHEEL" \
+        --output "$tmp/$SEMGREP_WHEEL"
+    printf '%s  %s\n' "$SEMGREP_SHA256" "$tmp/$SEMGREP_WHEEL" | sha256sum --check
+    python3 -m venv "$CI_TOOLS/semgrep-venv"
+    "$CI_TOOLS/semgrep-venv/bin/pip" install --disable-pip-version-check --quiet "$tmp/$SEMGREP_WHEEL"
+    ln -sfn "$CI_TOOLS/semgrep-venv/bin/semgrep" "$CI_TOOLS/bin/semgrep"
+    "$CI_TOOLS/bin/semgrep" --version
 
     echo "-- Docker CLI and Compose ${COMPOSE_VERSION} plugin"
     curl --fail --location --silent --show-error \
