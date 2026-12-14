@@ -131,6 +131,18 @@ fail() {
     exit 3
 }
 
+# chmod_mode MODE FILE — set permissions on FILE.
+#
+# `chmod 600 -- "$file"` is correct on GNU coreutils and wrong everywhere else:
+# BSD chmod (macOS) has no `--` option, treats `--` as a mode operand, and fails
+# with "chmod: --: No such file or directory". Under `set -e` that aborts every
+# queue write on a BSD host. Prepending `./` is the portable way to keep a
+# filename starting with `-` from being read as an option, so it works the same
+# on both without the separator.
+chmod_mode() {
+    chmod "$1" "./$2" 2>/dev/null || chmod "$1" "$2"
+}
+
 repos_list=""
 out_file="$HOME/.autospec/queue.json"
 spec_dir="autospec/issues"
@@ -303,7 +315,11 @@ refresh_repo() {
     fetch_pages "repos/${r}/pulls?state=open" "$prs_file"
     fetch_pages "repos/${r}/issues?labels=auto-implement&state=open" "$issues_file"
     local issues_json prs_json excluded_json dispatchable_json
-    issues_json="$(jq -s 'add // [] | map(select(.pull_request == null)) | map(.number)' "$issues_file")"
+    # Keep the full issue objects here: the admission-gate count below needs the
+    # label list, which `map(.number)` would discard. The list response already
+    # carries labels, so this costs no extra API call.
+    open_issues_json="$(jq -s 'add // [] | map(select(.pull_request == null))' "$issues_file")"
+    issues_json="$(jq -c 'map(.number)' <<<"$open_issues_json")"
     prs_json="$(jq -s 'add // []' "$prs_file")"
     printf '%s' "$issues_json" > "$work_dir/issues.json"
     printf '%s' "$prs_json" > "$work_dir/prs.json"
@@ -327,8 +343,22 @@ refresh_repo() {
         | input as $excluded
         | $issues - $excluded' "$work_dir/issues.json" "$work_dir/excluded.json")"
     last_excluded="$(jq 'length' <<<"$excluded_json")"
+    # Admission-gate backlog (#4658). `autospec queue ready` admits only issues
+    # carrying safety:reviewed, and nothing schedules the pass that writes that
+    # label. Counting only what survives the filter makes a rejecting gate
+    # indistinguishable from an empty input, so report both sides.
+    # Labels arrive as objects ({name}) from the list endpoint; coerce a bare
+    # string to its own name so a legacy or hand-written fixture is counted
+    # rather than crashing the whole refresh on an index error.
+    last_reviewed="$(jq '[ .[]
+        | select(.labels // []
+            | map(if type == "object" then (.name? // "") else . end)
+            | index("safety:reviewed"))
+        ] | length' <<<"$open_issues_json")"
+    last_dispatchable="$(jq 'length' <<<"$dispatchable_json")"
+    last_unreviewed=$((last_dispatchable - last_reviewed))
     repo="$r" jq -c '[ .[] | { repo: env.repo, number: . } ]' <<<"$dispatchable_json" >> "$entries_file"
-    last_dispatched="$(jq 'length' <<<"$dispatchable_json")"
+    last_dispatched="$last_dispatchable"
 }
 
 # write_queue FILE
@@ -342,7 +372,7 @@ write_queue() {
         fail "cannot create queue directory: $dir"
     fi
     if [ "$dir" = "$HOME/.autospec" ]; then
-        chmod 700 -- "$dir"
+        chmod_mode 700 "$dir"
     fi
     if ! tmp="$(mktemp -- "$dir/.refresh-queue.XXXXXX")"; then
         fail "cannot create temporary queue file in $dir"
@@ -351,7 +381,7 @@ write_queue() {
         rm -f -- "$tmp"
         fail "cannot serialize queue"
     fi
-    chmod 600 -- "$tmp"
+    chmod_mode 600 "$tmp"
     if ! mv -f -- "$tmp" "$file"; then
         rm -f -- "$tmp"
         fail "cannot replace queue file: $file"
@@ -426,10 +456,14 @@ fi
 entries_file="$work_dir/entries.jsonl"
 : > "$entries_file"
 excluded_total=0
+reviewed_total=0
+unreviewed_total=0
 per_repo_lines=()
 for r in "${repos[@]}"; do
     refresh_repo "$r" "$entries_file"
     excluded_total=$((excluded_total + last_excluded))
+    reviewed_total=$((reviewed_total + last_reviewed))
+    unreviewed_total=$((unreviewed_total + last_unreviewed))
     per_repo_lines+=("repo ${r}: ${last_dispatched} dispatchable")
 done
 all_file="$work_dir/all.json"
@@ -491,6 +525,17 @@ if [ ${#repos[@]} -gt 1 ]; then
 fi
 printf 'queue: %s -> %s, dropped %s resolved, added %s newly labelled\n' \
     "$old_count" "$new_count" "$dropped_count" "$added_count"
+
+# The admission-gate line (#4658). A dispatch count of 0 is ambiguous on its
+# own: it means either "no work exists" or "work exists but cannot be admitted".
+# Naming the unreviewed count alongside the reviewed count makes the second case
+# visible in the same place the operator already reads.
+printf 'admission gate: dispatchable=%s reviewed=%s unreviewed=%s\n' \
+    "$((reviewed_total + unreviewed_total))" "$reviewed_total" "$unreviewed_total"
+if [ "$unreviewed_total" -gt 0 ]; then
+    printf 'admission gate: %s dispatchable issue(s) carry no safety:reviewed label and are not admitted; run `autospec queue review-safety` to review them\n' \
+        "$unreviewed_total"
+fi
 
 # Issue #3736: establish the spec precondition for every queued issue, then
 # report eligibility (not just membership) so a silent filter is surfaced.
