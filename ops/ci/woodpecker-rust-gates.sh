@@ -346,13 +346,21 @@ gate_rust_tools() {
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
         --output "$tmp/docker-compose"
     printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
-    install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker"
-    # Fail loudly HERE rather than letting 22 tests fail with
-    # NORMALIZE_COMPOSE_CONFIG_EXEC three gates later.
-    "$CI_TOOLS/bin/docker" compose version >/dev/null 2>&1 || {
-        echo "FATAL: compose CLI will not run; 22 compose tests would fail" >&2
-        exit 1
-    }
+    install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker-compose"
+    # The standalone binary expects `docker-compose config`. The runtime
+    # normalizer calls `docker compose config`, so translate the subcommand.
+    cat > "$CI_TOOLS/bin/docker" <<'SH'
+#!/bin/sh
+if [ "${1:-}" != compose ]; then
+    printf '%s\n' 'The CI Docker shim supports only Docker Compose.' >&2
+    exit 64
+fi
+shift
+exec "${0%/*}/docker-compose" "$@"
+SH
+    chmod 0755 "$CI_TOOLS/bin/docker"
+    # Surface the actual CLI error at setup rather than failing the resolver tests.
+    "$CI_TOOLS/bin/docker" compose version
 
     echo "-- bats ${BATS_TAG}, ajv-cli ${AJV_CLI_VERSION}, license-checker ${LICENSE_CHECKER_VERSION}"
     # The GitHub job apt-installs bats and npm-installs the other two through
