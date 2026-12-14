@@ -1,5 +1,9 @@
 # Woodpecker CI (ci.metabolomics.us) -- the autospec gate.
 #
+# After registering or repairing this repository in Woodpecker, check an actual
+# pull-request pipeline and its GitHub status before requiring it on main.
+# A successful webhook ping confirms delivery without exercising this gate.
+#
 # This replaces seven separate TeamCity build configurations, each of which
 # published its own commit status onto every pull request:
 #
