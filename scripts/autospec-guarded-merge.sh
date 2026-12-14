@@ -159,14 +159,12 @@ else
             2>&1)" || _blast_rc=$?
     fi
 
-    # 3. Branch on the deterministic DECISION line (not exit code alone), so a
-    #    classifier error (no DECISION line) is distinguished from a real
-    #    quarantine and fails closed.
-    if printf '%s\n' "$_blast_out" | grep -q '^DECISION:quarantine'; then
-        # Fenced. Honor an explicit override label on the PR.
-        _labels="$(gh pr view "$PR" --repo "$REPO" --json labels \
-            --jq '.labels[].name' 2>/dev/null || true)"
-        if printf '%s\n' "$_labels" | grep -qxF "$OVERRIDE_LABEL"; then
+    # Require a single decision that agrees with the classifier's exit status.
+    _decision="$(grep '^DECISION:' <<< "$_blast_out" || true)"
+    if [ "$_blast_rc" -eq 1 ] && [ "$_decision" = DECISION:quarantine ]; then
+        if [ -n "$OVERRIDE_LABEL" ] &&
+            _labels="$(gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' 2>/dev/null)" &&
+            grep -qxF -- "$OVERRIDE_LABEL" <<< "$_labels"; then
             printf 'guarded-merge: PR #%s touches a fenced surface but carries override label %s; proceeding\n' \
                 "$PR" "$OVERRIDE_LABEL"
         else
@@ -193,13 +191,13 @@ else
             _cleanup
             exit 1
         fi
-    elif printf '%s\n' "$_blast_out" | grep -q '^DECISION:allow'; then
+    elif [ "$_blast_rc" -eq 0 ] && [ "$_decision" = DECISION:allow ]; then
         printf 'guarded-merge: PR #%s blast-radius allowed\n' "$PR"
     else
         # No parseable DECISION — classifier error. Fail closed.
         printf '%s\n' "$_blast_out" >&2
         _cleanup
-        _die "blast-radius classifier produced no DECISION for PR #$PR (fail-closed, not merged)"
+        _die "blast-radius classifier produced no valid DECISION for PR #$PR (fail-closed, not merged)"
     fi
 fi
 

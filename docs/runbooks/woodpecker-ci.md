@@ -192,6 +192,64 @@ The resource observer's real-daemon test is opt-in. Run it on a Docker host:
 cargo test -p autospec-core --lib observe_docker_against_real_daemon_when_present -- --ignored
 ```
 
+`scripts/dev-bootstrap.sh` still runs, after those installs rather than
+instead of them. It prefers `apt` whenever `apt-get` exists — which it does in
+this image — and then calls `sudo apt-get`, and there is no `sudo`. Every
+`install_*` function in it is idempotent, so pre-installing is what lets it
+reach `check_tools`, which is the part worth having: the repository's own
+statement of what a working checkout needs.
+
+### Environment the image forces
+
+- `CARGO_HOME` defaults to `/usr/local/cargo`, which is on the **read-only**
+  SIF. The first `cargo fetch` dies with `could not create temp file …:
+  Read-only file system`, which names the filesystem and not the cause.
+  It moves to node-local scratch — **not into the workspace**, which is where
+  it went first and where it broke three gates at once: an unpacked registry
+  at `.ci-cargo/registry/src/…` made the shell ratchet, the deadline ratchet
+  and the block-expansion check count 189 crates' sources as this
+  repository's (`shell ratchet DRIFTED: 228530 counted lines against an
+  allowlist of 227120`). Anything a gate writes into the checkout is
+  repository content as far as this repository's own gates are concerned.
+  `RUSTUP_HOME` is left alone: the pinned 1.91.0 toolchain is baked into the
+  image, and re-downloading it per pipeline would be pure cost.
+- **`LANG=en_US.UTF-8` is inherited but not generated.** Slurm exports it, the
+  image has only `C`, `C.utf8` and `POSIX`, and every `perl` invocation then
+  writes five `Setting locale failed` lines to stderr. That is not cosmetic:
+  `check_block_expansion` hashes with `shasum`, a perl script, and asserts the
+  exact byte length of the check's stderr — the warning turned a 163-byte
+  message into 705 and failed the check in three places at once. The rust
+  gates set `LC_ALL=C.UTF-8`.
+- **`HOME` is under `/tmp`, and autospec refuses to run from `/tmp`.** The
+  agent puts a whole workflow — workspace and home — under
+  `/tmp/woodpecker-local-<n>/`. `harness.rs::temporary_path()` treats `/tmp`,
+  `/var/tmp`, `/private/tmp`, `/private/var/tmp`, `/var/folders` and
+  `$TMPDIR` as temporary storage, and `safe_executable()` refuses an executor
+  harness found there. Eleven tests assert that rule, building their fixtures
+  under `HOME`, so no choice of install directory rescues them. GitHub has
+  `HOME=/home/runner` and never meets it. CI therefore gets a home that is
+  not temporary, under `$AUTOSPEC_CI_HOME_ROOT`, one directory per pipeline,
+  pruned after two days. The rule is not relaxed and no test is skipped for
+  it.
+- npm's global prefix is `/usr/local`, on the same read-only SIF, so the npm
+  tools install with `--prefix "$CI_TOOLS"` and are symlinked onto the
+  one PATH entry the gates add.
+- `CARGO_BUILD_JOBS` is capped at 4, below the 8 CPUs an agent asks Slurm for.
+  An agent gets `--mem=18G` and rustc's peak is per codegen unit; an
+  OOM-killed run is *unverified*, not red, and reports a signal rather than a
+  test result.
+- There is **no cargo cache between pipelines.** The workspace is a fresh
+  `mktemp -d` per workflow, so every run compiles the dependency graph from
+  scratch. GitHub's `build-test` has `actions/cache` and does not. This is the
+  single largest component of the pipeline's duration, and the first thing to
+  change if it needs to come down.
+
+### Semgrep on the daemonless runner
+
+The Rust tool setup verifies the SHA-256 of the Semgrep 1.173.0 Linux wheel
+before installing it in a dedicated virtual environment. The integration
+suite uses that executable to run the real scanner.
+
 ## Not reproduced from TeamCity
 
 These are deliberate gaps, not oversights. Each has an issue.
