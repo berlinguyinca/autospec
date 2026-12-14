@@ -333,7 +333,7 @@ gate_rust_tools() {
     "$CI_TOOLS/bin/semgrep" --version
 
     echo "-- Docker CLI and Compose ${COMPOSE_VERSION} plugin"
-    curl --fail --location --silent --show-error \
+    curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-max-time 90 --connect-timeout 12 --max-time 60 \
         "https://download.docker.com/linux/debian/dists/trixie/pool/stable/amd64/$DOCKER_CLI_DEB" \
         --output "$tmp/$DOCKER_CLI_DEB"
     printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/$DOCKER_CLI_DEB" | sha256sum --check
