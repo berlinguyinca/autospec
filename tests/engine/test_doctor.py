@@ -65,7 +65,7 @@ def test_doctor_exits_nonzero_when_tmux_missing(capsys):
 
 
 def test_doctor_json_flag_emits_valid_json(capsys):
-    """--json flag → stdout is valid JSON array."""
+    """--json emits one structured result for each diagnostic."""
     with (
         patch("autospec_context_monitor.doctor._tmux_version", return_value="tmux 3.4"),
         patch("autospec_context_monitor.doctor._binary", return_value="/usr/bin/tool"),
@@ -79,10 +79,18 @@ def test_doctor_json_flag_emits_valid_json(capsys):
     out = capsys.readouterr().out
     parsed = json.loads(out)
     assert isinstance(parsed, list)
-    assert len(parsed) == 8  # one entry per check
-    for entry in parsed:
-        assert "check" in entry
-        assert "result" in entry
+    assert all(entry.keys() == {"check", "result"} for entry in parsed)
+    assert [entry["check"] for entry in parsed] == [
+        "tmux",
+        "claude binary",
+        "codex binary",
+        "opencode binary",
+        "transcripts writable",
+        "adapters importable",
+        "herdr skip",
+        "monitor PIDs",
+        "recent events",
+    ]
 
 
 def test_self_test_flag_invokes_pytest(capsys):
