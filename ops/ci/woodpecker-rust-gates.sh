@@ -349,7 +349,7 @@ gate_rust_tools() {
     install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker-compose"
     # The standalone binary expects `docker-compose config`. The runtime
     # normalizer calls `docker compose config`, so translate the subcommand.
-    cat > "$CI_TOOLS/bin/docker" <<'SH'
+    cat > "$tmp/docker" <<'SH'
 #!/bin/sh
 if [ "${1:-}" != compose ]; then
     printf '%s\n' 'The CI Docker shim supports only Docker Compose.' >&2
@@ -358,7 +358,7 @@ fi
 shift
 exec "${0%/*}/docker-compose" "$@"
 SH
-    chmod 0755 "$CI_TOOLS/bin/docker"
+    install -m 0755 "$tmp/docker" "$CI_TOOLS/bin/docker"
     # Surface the actual CLI error at setup rather than failing the resolver tests.
     "$CI_TOOLS/bin/docker" compose version
 
