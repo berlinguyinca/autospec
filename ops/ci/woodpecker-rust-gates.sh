@@ -90,9 +90,10 @@ RIPGREP_SHA256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
 # with yq, and the suite reports only `[ "$status" -eq 0 ]' failed.
 YQ_VERSION=4.47.1
 YQ_SHA256=7583d471d9bfe88e32005e9d287952382df0469135f691e044443f610d707f4d
-# The Compose CLI the 22 workspace tests need (#4739). It is the `docker`
-# BINARY, not a container runtime: `compose config` resolves YAML client-side.
-# Digest is the release's own .sha256 for docker-compose-linux-x86_64.
+# Docker's Debian 13 CLI package and the standalone Compose release asset.
+# Install only the client and plugin. No Docker daemon ships in the CI image.
+DOCKER_CLI_DEB='docker-ce-cli_29.9.3-1~debian.13~trixie_amd64.deb'
+DOCKER_CLI_SHA256=d75fe7383c11d1399736f937b2146019f0b38801c96358664dd3c85ca97188f0
 COMPOSE_VERSION=5.8.1
 COMPOSE_SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
 # bats-core publishes no binary asset and a GitHub source-archive tarball is
@@ -337,29 +338,21 @@ gate_rust_tools() {
 
     echo "-- semgrep: NOT INSTALLED (pinned as a docker image; no docker here)"
 
-    # The Compose CLI for the 22 workspace tests #4739 filed: the `docker`
-    # BINARY resolved.rs shells out to, not a runtime. `compose config` parses
-    # YAML; it never reaches a daemon, so ci.sif's refusal to carry a runtime
-    # is untouched. See docs/runbooks/woodpecker-ci.md.
-    echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
+    echo "-- Docker CLI and Compose ${COMPOSE_VERSION} plugin"
+    curl --fail --location --silent --show-error \
+        "https://download.docker.com/linux/debian/dists/trixie/pool/stable/amd64/$DOCKER_CLI_DEB" \
+        --output "$tmp/$DOCKER_CLI_DEB"
+    printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/$DOCKER_CLI_DEB" | sha256sum --check
+    dpkg-deb --extract "$tmp/$DOCKER_CLI_DEB" "$tmp/docker-cli"
+    install -m 0755 "$tmp/docker-cli/usr/bin/docker" "$CI_TOOLS/bin/docker"
+
     curl --fail --location --silent --show-error \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
         --output "$tmp/docker-compose"
     printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
-    install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker-compose"
-    # The standalone binary expects `docker-compose config`. The runtime
-    # normalizer calls `docker compose config`, so translate the subcommand.
-    cat > "$tmp/docker" <<'SH'
-#!/bin/sh
-if [ "${1:-}" != compose ]; then
-    printf '%s\n' 'The CI Docker shim supports only Docker Compose.' >&2
-    exit 64
-fi
-shift
-exec "${0%/*}/docker-compose" "$@"
-SH
-    install -m 0755 "$tmp/docker" "$CI_TOOLS/bin/docker"
-    # Surface the actual CLI error at setup rather than failing the resolver tests.
+    local plugin_dir="${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
+    mkdir -p "$plugin_dir"
+    install -m 0755 "$tmp/docker-compose" "$plugin_dir/docker-compose"
     "$CI_TOOLS/bin/docker" compose version
 
     echo "-- bats ${BATS_TAG}, ajv-cli ${AJV_CLI_VERSION}, license-checker ${LICENSE_CHECKER_VERSION}"

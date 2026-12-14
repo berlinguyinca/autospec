@@ -529,14 +529,15 @@ mod tests {
         }
     }
 
-    // ── real-daemon integration (skips when docker is absent) ──────────────
+    // ── real-daemon integration ─────────────────────────────────
 
     #[test]
+    #[ignore = "requires a real Docker daemon; run with --ignored on a Docker host"]
     fn observe_docker_against_real_daemon_when_present() {
-        if resolve_docker_binary().is_none() {
-            eprintln!("SKIP: docker not available in this environment"); // autospec:allow-output — test SKIP notice
-            return;
-        }
+        assert!(
+            resolve_docker_binary().is_some(),
+            "Docker CLI must be installed"
+        );
         let resources = observe_docker().expect("observe_docker against real daemon");
         for r in &resources {
             assert!(!r.external_id.is_empty());

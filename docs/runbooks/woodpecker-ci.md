@@ -181,90 +181,16 @@ $ DOCKER_HOST=tcp://127.0.0.1:1 docker compose -f compose.yaml config --format j
 {"name": ..., "services": {"web": ...}}   # exit 0, daemon untouched
 ```
 
-So the requirement is the `docker` **binary**, and the standalone Compose
-plugin is one statically-linked file that publishes a sha256 beside every
-asset. Installing it makes all 22 tests pass while starting no container, so
-`ci.def`'s refusal to carry a container runtime inside an unprivileged
-Apptainer container is neither worked around nor weakened -- there is nothing
-in this change for that refusal to object to.
+The gate extracts the pinned Docker client from its Debian package and installs
+the pinned Compose plugin in the client's plugin directory. It verifies both
+digests and runs `docker compose version` before the Rust tests. The CI image
+continues to run without a Docker daemon.
 
-The gate verifies the digest and then runs `docker compose version` before
-any test does. A missing or corrupt binary then fails `rust-tools` with its own
-message instead of failing 22 tests three gates later with
-`NORMALIZE_COMPOSE_CONFIG_EXEC`, which is how #4739 came to be misattributed in
-the first place.
+The resource observer's real-daemon test is opt-in. Run it on a Docker host:
 
-`scripts/dev-bootstrap.sh` still runs, after those installs rather than
-instead of them. It prefers `apt` whenever `apt-get` exists — which it does in
-this image — and then calls `sudo apt-get`, and there is no `sudo`. Every
-`install_*` function in it is idempotent, so pre-installing is what lets it
-reach `check_tools`, which is the part worth having: the repository's own
-statement of what a working checkout needs.
-
-### Environment the image forces
-
-- `CARGO_HOME` defaults to `/usr/local/cargo`, which is on the **read-only**
-  SIF. The first `cargo fetch` dies with `could not create temp file …:
-  Read-only file system`, which names the filesystem and not the cause.
-  It moves to node-local scratch — **not into the workspace**, which is where
-  it went first and where it broke three gates at once: an unpacked registry
-  at `.ci-cargo/registry/src/…` made the shell ratchet, the deadline ratchet
-  and the block-expansion check count 189 crates' sources as this
-  repository's (`shell ratchet DRIFTED: 228530 counted lines against an
-  allowlist of 227120`). Anything a gate writes into the checkout is
-  repository content as far as this repository's own gates are concerned.
-  `RUSTUP_HOME` is left alone: the pinned 1.91.0 toolchain is baked into the
-  image, and re-downloading it per pipeline would be pure cost.
-- **`LANG=en_US.UTF-8` is inherited but not generated.** Slurm exports it, the
-  image has only `C`, `C.utf8` and `POSIX`, and every `perl` invocation then
-  writes five `Setting locale failed` lines to stderr. That is not cosmetic:
-  `check_block_expansion` hashes with `shasum`, a perl script, and asserts the
-  exact byte length of the check's stderr — the warning turned a 163-byte
-  message into 705 and failed the check in three places at once. The rust
-  gates set `LC_ALL=C.UTF-8`.
-- **`HOME` is under `/tmp`, and autospec refuses to run from `/tmp`.** The
-  agent puts a whole workflow — workspace and home — under
-  `/tmp/woodpecker-local-<n>/`. `harness.rs::temporary_path()` treats `/tmp`,
-  `/var/tmp`, `/private/tmp`, `/private/var/tmp`, `/var/folders` and
-  `$TMPDIR` as temporary storage, and `safe_executable()` refuses an executor
-  harness found there. Eleven tests assert that rule, building their fixtures
-  under `HOME`, so no choice of install directory rescues them. GitHub has
-  `HOME=/home/runner` and never meets it. CI therefore gets a home that is
-  not temporary, under `$AUTOSPEC_CI_HOME_ROOT`, one directory per pipeline,
-  pruned after two days. The rule is not relaxed and no test is skipped for
-  it.
-- npm's global prefix is `/usr/local`, on the same read-only SIF, so the npm
-  tools install with `--prefix` into the workspace and are symlinked onto the
-  one PATH entry the gates add.
-- `CARGO_BUILD_JOBS` is capped at 4, below the 8 CPUs an agent asks Slurm for.
-  An agent gets `--mem=18G` and rustc's peak is per codegen unit; an
-  OOM-killed run is *unverified*, not red, and reports a signal rather than a
-  test result.
-- There is **no cargo cache between pipelines.** The workspace is a fresh
-  `mktemp -d` per workflow, so every run compiles the dependency graph from
-  scratch. GitHub's `build-test` has `actions/cache` and does not. This is the
-  single largest component of the pipeline's duration, and the first thing to
-  change if it needs to come down.
-
-### Not reproduced: `semgrep`
-
-`build-test` pins semgrep as a **docker image digest**
-(`semgrep/semgrep@sha256:44dd022c…`) and puts a `docker run` wrapper on PATH.
-There is no docker in this image — `ci.def` refuses it deliberately — and a
-container runtime is the only way to run that exact artifact. Two alternatives
-were considered and rejected:
-
-- `pip install semgrep==1.173.0` is a different artifact with no digest pin.
-  Substituting it silently would mean the two CIs scan with different software
-  while both say "semgrep".
-- A shim on PATH satisfying `command -v semgrep` would turn the tests that
-  require it green by fabrication.
-
-`install.sh` declares `AUTOSPEC_EXECUTOR_SCANNERS="gitleaks semgrep trivy
-license-checker"` `readonly`, so the install suites that assert the scanner
-set cannot pass with semgrep absent. What that costs, exactly, is in the issue
-linked from the pull request that added these steps. GitHub Actions keeps
-asserting `build-test`, semgrep included, until it is resolved.
+```sh
+cargo test -p autospec-core --lib observe_docker_against_real_daemon_when_present -- --ignored
+```
 
 ## Not reproduced from TeamCity
 
