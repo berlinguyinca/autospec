@@ -262,7 +262,7 @@ scripts/derive-trio.sh 178
 scripts/dev-bootstrap.sh 168
 scripts/discover-model-supply.sh 282
 scripts/discover-quality-commands.sh 140
-scripts/disk-hygiene.sh 409
+scripts/disk-hygiene.sh 408
 scripts/dispatch-implementer.sh 202
 scripts/dogfood-adapter-doc-drift.sh 111
 scripts/dogfood-adapter-lint.sh 63
