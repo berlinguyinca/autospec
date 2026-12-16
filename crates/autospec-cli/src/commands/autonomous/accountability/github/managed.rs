@@ -112,6 +112,7 @@ pub(super) fn validate_resume_policy(
     let active_owner_proven = has_local_identity
         || adopted_lease_generation == Some(manifest.identity.lease_generation());
     let allowed = open && manifest.recovery_state == RecoveryState::Active && active_owner_proven
+        || open && has_local_identity && manifest.recovery_state == RecoveryState::Terminal
         || !open
             && matches!(
                 manifest.recovery_state,
