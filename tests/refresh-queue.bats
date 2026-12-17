@@ -345,7 +345,9 @@ assert_queue() {
     run_refresh
     [ "$status" -eq 0 ]
     local mode
-    mode="$(stat -c '%a' "$WORK/q.json")"
+    # `stat -c` is GNU; BSD stat (macOS) uses `-f`. Read the mode the way the
+    # host reports it so this test checks the permission bit, not the host.
+    mode="$(stat -c '%a' "$WORK/q.json" 2>/dev/null || stat -f '%Lp' "$WORK/q.json")"
     [ "$mode" = "600" ]
 }
 
@@ -426,4 +428,61 @@ assert_queue() {
     [ "$status" -eq 0 ]
     grep -q 'excluded 150 issues that already have an open PR' <<<"$output"
     assert_queue '[]'
+}
+
+# --- Admission-gate backlog reporting (issue #4658) ---
+#
+# `queue ready` admits only issues carrying safety:reviewed. When nothing
+# schedules `queue review-safety`, a ready count of N is indistinguishable from
+# "N issues exist" and "N exist, M are unreviewed". These tests pin that the
+# refresh report distinguishes the two.
+
+# write_labeled_issues <json-array> [REPO] — issues carrying label objects, the
+# shape the real `gh api repos/<o>/issues?labels=...` response has.
+write_labeled_issues() {
+    local repo="${2:-me/repo}"
+    printf '%s\n' "$1" > "$ISSUES_DIR/${repo//\//__}"
+}
+
+@test "admission gate: ready count is reported alongside the unreviewed backlog (#4658)" {
+    pin_repo me/repo
+    # 10 auto-implement issues: 3 reviewed, 7 not. A report of only the queued
+    # count cannot distinguish this from "10 issues, all admissible".
+    write_labeled_issues "$(jq -cn '
+        [range(1;4) | {number: ., labels: [{name: "auto-implement"}, {name: "safety:reviewed"}]}]
+        + [range(4;11) | {number: ., labels: [{name: "auto-implement"}]}]')"
+    run_refresh
+    [ "$status" -eq 0 ]
+    grep -q 'unreviewed=7' <<<"$output"
+    grep -q 'reviewed=3' <<<"$output"
+}
+
+@test "admission gate: zero unreviewed is reported, not suppressed (#4658)" {
+    pin_repo me/repo
+    write_labeled_issues "$(jq -cn '
+        [range(1;4) | {number: ., labels: [{name: "auto-implement"}, {name: "safety:reviewed"}]}]')"
+    run_refresh
+    [ "$status" -eq 0 ]
+    grep -q 'unreviewed=0' <<<"$output"
+}
+
+@test "admission gate: an issue with no labels at all counts as unreviewed (#4658)" {
+    pin_repo me/repo
+    # A bare {number} (the legacy fixture shape) has no labels field; treating a
+    # missing label list as reviewed would hide the backlog this issue is about.
+    write_labeled_issues '[{"number":7,"labels":[]}]'
+    run_refresh
+    [ "$status" -eq 0 ]
+    grep -q 'unreviewed=1' <<<"$output"
+}
+
+@test "write_queue: chmod tolerates BSD chmod which rejects the -- separator" {
+    pin_repo me/repo
+    write_issues '["1"]'
+    # macOS/BSD chmod has no `--` option; `chmod 600 -- file` fails there while
+    # GNU chmod accepts it. The queue write must succeed on both, or every
+    # refresh-queue run exits non-zero on a BSD host.
+    run_refresh
+    [ "$status" -eq 0 ]
+    [ -f "$WORK/q.json" ]
 }

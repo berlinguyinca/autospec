@@ -129,3 +129,37 @@ cron_cadence() {
         fi
     done <<< "$rows"
 }
+
+@test "operator-loop index schedules the safety-review admission stage (#4658)" {
+    [ -f "$INDEX" ]
+    # `autospec queue ready` admits only safety:reviewed issues, so the pass that
+    # writes that label is a required pipeline stage. An unscheduled stage reads
+    # as "no work" upstream: the incident left 118 of 130 issues inert while
+    # topup logged dispatched=0 for hours. The index is the operator's view of
+    # what is scheduled, so a missing row is the defect.
+    local row
+    row="$(awk -F'|' '
+        {
+            name = $2; ep = $3; cad = $5
+            gsub(/^[ \t]+|[ \t]+$/, "", name)
+            gsub(/^[ \t]+|[ \t]+$/, "", ep)
+            gsub(/^[ \t]+|[ \t]+$/, "", cad)
+            if (name == "safety-review") print ep "\t" cad
+        }' "$INDEX")"
+    [ -n "$row" ]
+    # The stage must carry a cadence, not merely be mentioned.
+    local cadence
+    cadence="$(printf '%s' "$row" | awk -F'\t' '{print $2}')"
+    [ -n "$cadence" ]
+    [ "$cadence" != "—" ]
+}
+
+@test "refresh-queue reports the unreviewed admission backlog (#4658)" {
+    local script="scripts/refresh-queue.sh"
+    [ -f "$script" ]
+    # The gate reports what it filtered out. A count of survivors alone cannot
+    # distinguish an empty input from a rejecting filter.
+    grep -q 'admission gate' "$script"
+    grep -q 'unreviewed' "$script"
+    grep -q 'review-safety' "$script"
+}

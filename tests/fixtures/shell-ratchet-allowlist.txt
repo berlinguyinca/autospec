@@ -382,7 +382,7 @@ scripts/record-verify-evidence.sh 77
 scripts/refine-prompt-lens-llm.sh 250
 scripts/refine-prompt.sh 1229
 scripts/refine-render-overview.sh 352
-scripts/refresh-queue.sh 489
+scripts/refresh-queue.sh 532
 scripts/register-regen-merge-driver.sh 17
 scripts/release-area-dispatch.sh 192
 scripts/repo-slug.sh 119
@@ -1232,8 +1232,8 @@ tests/refine/test_refine_overview.bats 182
 tests/refine/test_refine_path_security.bats 101
 tests/refine/test_refine_schema_alignment.bats 147
 tests/refresh-goldens.sh 63
-tests/refresh-queue-sweep-runbook.bats 122
-tests/refresh-queue.bats 394
+tests/refresh-queue-sweep-runbook.bats 154
+tests/refresh-queue.bats 447
 tests/regen-merge-driver.bats 149
 tests/release/test_release_area_dispatch.bats 118
 tests/release/test_release_worktree_assert.bats 62

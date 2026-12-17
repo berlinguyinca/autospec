@@ -226,6 +226,43 @@ JSON
   grep -q "Recipe Availability" "$TEST_TMPDIR/repo/.autospec/reports/supervisor-cycle-plan.md"
 }
 
+@test "verifier reads the writer's primary_profile key so stack confidence is real (#3333)" {
+  mkdir -p "$TEST_TMPDIR/repo"
+  write_react_repo "$TEST_TMPDIR/repo"
+  bash "$RECIPES" --repo-root "$TEST_TMPDIR/repo" >/dev/null
+  bash "$STACK" --repo-root "$TEST_TMPDIR/repo" >/dev/null
+
+  # Assert through the same artifact the writer produces: the verifier must read
+  # primary_profile.confidence, never a hardcoded 0.00 from the old `primary` key.
+  run jq -r '.primary_profile.confidence' "$TEST_TMPDIR/repo/.autospec/state/stack-profile.json"
+  local written_confidence="$output"
+  [ "$written_confidence" != "null" ]
+
+  # Write a worker-recipe-execution.json with capability=settings_scaffold so the
+  # verifier exercises the stack_profile_review dimension. The worker may refuse
+  # due to low confidence, but the capability field is still present.
+  cat > "$TEST_TMPDIR/repo/.autospec/reports/worker-recipe-execution.json" <<'JSON'
+{"schema":1,"issue":"1","recipe_id":"settings-page-scaffold","capability":"settings_scaffold","status":"refused","reason":"stack confidence too low"}
+JSON
+  cat > "$TEST_TMPDIR/repo/.autospec/reports/worker-risk-classification.json" <<'JSON'
+{"version":1,"processed_issue_id":"1","classification":"docs-only"}
+JSON
+  cat > "$TEST_TMPDIR/repo/.autospec/reports/worker-diff-review.json" <<'JSON'
+{"patch_budget":{"passed":true},"forbidden_path_check":{"passed":true,"matches":[]},"files_changed":[],"test_docs_metadata_change_check":{}}
+JSON
+
+  run bash "$VERIFY" --repo-root "$TEST_TMPDIR/repo" --dry-run --issue 1
+  # Verifier may exit 1 for needs_guidance/needs_changes, but it still writes the report.
+  [ -f "$TEST_TMPDIR/repo/.autospec/reports/verifier-report.json" ]
+
+  # The verifier's stack_profile_review evidence must carry the written
+  # confidence, not 0.00. If the verifier regresses to reading `.get("primary")`,
+  # this evidence line reverts to confidence=0.00 and the test fails.
+  run jq -r '[.dimensions[] | select(.dimension == "stack_profile_review") | .evidence[]] | join("\n")' \
+    "$TEST_TMPDIR/repo/.autospec/reports/verifier-report.json"
+  echo "$output" | grep -q "confidence=$written_confidence"
+}
+
 @test "autonomy v2 status and spec coverage recognize recipe-backed support" {
   mkdir -p "$TEST_TMPDIR/repo"
   write_react_repo "$TEST_TMPDIR/repo"
