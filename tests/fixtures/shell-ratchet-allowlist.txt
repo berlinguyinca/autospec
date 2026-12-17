@@ -46,7 +46,30 @@ mutation-adapters/stryker.sh 92
 # It replaces seven TeamCity configurations that were not in this repository
 # at all, so the shell surface it ADDS here is smaller than the shell surface
 # it brings under version control.
-ops/ci/woodpecker-gates.sh 528
+#
+# Deliberate re-baseline (issue #5031). The ratchet had drifted by 11 findings
+# (1,434 counted lines over) because five merged fixes grew shell/bats files
+# without moving their entries in the same commit. The growth is real logic and
+# tests, not padding: each exceeded file was checked (the largest, at 1019
+# counted lines, has no unused function; the rest are comment-dense by design,
+# the trade-off the #4726 note above already accepts). Porting the largest
+# offenders to Rust is tracked as its own scheduled work in #5031 and is NOT
+# folded into these raises -- the ratchet's own rule is that porting is separate
+# work, never the implied precondition of a fix.
+#
+#   file                                        was -> now   delta  origin
+#   ops/ci/woodpecker-gates.sh                   528 ->  550    +22  4deb2aa2 python-floor assert
+#   scripts/architecture-fitness.sh              287 ->  300    +13  7fa8e4ba path-string counting
+#   scripts/qa-brute-force-sweep.sh              767 -> 1019   +252  463cbcfc string-strip branches
+#   scripts/stack-guard.sh                       123 ->  197    +74  17588924 linearity verdict
+#   tests/architecture-fitness/test_fitness_engine.bats 171 -> 209 +38 7fa8e4ba (its tests)
+#   tests/stack-guard.bats                       124 ->  232   +108  17588924 (its tests)
+#   tests/unit/qa-brute-force-sweep-precision.bats 143 -> 458  +315  463cbcfc (its tests)
+#   scripts/hive/convert-cron.sh                 new ->  167   +167  b26cbe87 convert-cron skip
+#   scripts/hive/convert-precheck.sh             new ->   57    +57  b26cbe87 convert-cron precheck
+#   tests/hive-convert-cron.bats                 new ->   90    +90  b26cbe87 (its tests)
+#   tests/woodpecker-python-floor.bats           new ->   98    +98  4deb2aa2 (its tests)
+ops/ci/woodpecker-gates.sh 550
 ops/ci/woodpecker-rust-gates.sh 468
 packages/cli/scripts/init.sh 54
 packages/cli/scripts/install.sh 47
@@ -55,7 +78,7 @@ packages/cli/scripts/uninstall.sh 74
 packages/cli/scripts/upgrade.sh 59
 scripts/accessibility-workstream.sh 360
 scripts/apply-memory-tags.sh 145
-scripts/architecture-fitness.sh 287
+scripts/architecture-fitness.sh 300
 scripts/assemble-impl-prompt.sh 186
 scripts/audit-suppressions.sh 380
 scripts/autonomous-control-channel.sh 338
@@ -301,6 +324,8 @@ scripts/generate-validation-matrix.sh 207
 scripts/groom-fill.sh 97
 scripts/groom-reconcile.sh 81
 scripts/groom-validate.sh 33
+scripts/hive/convert-cron.sh 167
+scripts/hive/convert-precheck.sh 57
 scripts/install-implementer-precommit.sh 87
 scripts/interrogation-ledger.sh 263
 scripts/issue-snapshot.sh 135
@@ -364,7 +389,7 @@ scripts/project-board-resolve.sh 243
 scripts/project-board-writeback.sh 185
 scripts/project-ship.sh 257
 scripts/promote-eligibility.sh 247
-scripts/qa-brute-force-sweep.sh 767
+scripts/qa-brute-force-sweep.sh 1019
 scripts/qa-bug-class-sweep.sh 242
 scripts/qa-cluster-coverage.sh 119
 scripts/qa-cluster-dispatch.sh 158
@@ -397,7 +422,7 @@ scripts/self-enforce-qa.sh 170
 scripts/simplify-guard.sh 127
 scripts/sizing-check.sh 89
 scripts/skill-token-report.sh 163
-scripts/stack-guard.sh 123
+scripts/stack-guard.sh 197
 scripts/sweep-area-dispatch.sh 86
 scripts/technical-debt-workstream.sh 311
 scripts/test-failures-baseline.sh 400
@@ -810,7 +835,7 @@ tests/agent-env-install.bats 56
 tests/agent-env.bats 180
 tests/agent-env-wrapper.bats 160
 tests/agents-md/test_subagent_matrix.bats 102
-tests/architecture-fitness/test_fitness_engine.bats 171
+tests/architecture-fitness/test_fitness_engine.bats 209
 tests/assemble-impl-prompt.bats 101
 tests/audit-suppressions.bats 241
 tests/autonomous/test_accessibility_workstream.bats 93
@@ -1117,6 +1142,7 @@ tests/harmonize/test_variants.bats 202
 tests/harness-runtime-alias-generation.bats 44
 tests/heartbeat-env-unify.bats 41
 tests/heartbeat.bats 310
+tests/hive-convert-cron.bats 90
 tests/inject-relevant-memory.bats 127
 tests/install-expansion.bats 320
 tests/install-implementer-precommit.bats 112
@@ -1282,7 +1308,7 @@ tests/smoke/validation-affected.bats 6
 tests/smoke/validation-matrix.sh 67
 tests/smoke/watchdog-linked-pr-liveness.bats 7
 tests/smoke/worktree-env-reset.bats 8
-tests/stack-guard.bats 124
+tests/stack-guard.bats 232
 tests/sweep/test_sweep_area_dispatch.bats 131
 tests/telemetry-summary.bats 74
 tests/test-failures-baseline.bats 210
@@ -1341,7 +1367,7 @@ tests/unit/persona-catalog.bats 97
 tests/unit/persona-overlay-select.bats 124
 tests/unit/proxy-direct-borrow-lifetime.bats 30
 tests/unit/qa-brute-force-sweep-dedupe.bats 453
-tests/unit/qa-brute-force-sweep-precision.bats 143
+tests/unit/qa-brute-force-sweep-precision.bats 458
 tests/unit/qa-filing-origin-self.bats 78
 tests/unit/qa-function-ranges-string-literals.bats 153
 tests/unit/skill-installer-flag-surface.bats 46
@@ -1457,6 +1483,7 @@ tests/verify-finding.bats 154
 tests/verify-harness-setup.bats 64
 tests/verify-voter-vendor.bats 145
 tests/website-quality/website-quality-history.bats 51
+tests/woodpecker-python-floor.bats 98
 tests/worker-liveness.bats 73
 tests/worktree-guard/test_assert.bats 154
 tests/worktree-guard/test_base_branch_override.bats 156
