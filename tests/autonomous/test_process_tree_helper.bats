@@ -122,3 +122,36 @@ assert_dead() {
     [ "$status" -eq 3 ]
     kill -0 "$canary" 2>/dev/null
 }
+
+@test "all callers source the shared helper and define no local kill-tree" {
+    local repo_root
+    repo_root="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
+
+    # AC3: every script that calls autospec_kill_tree or _autospec_pt_descend
+    # must source the shared helper and must NOT define its own kill-tree function.
+    local callers=()
+    while IFS= read -r f; do
+        callers+=("$f")
+    done < <(grep -rl --include='*.sh' -e 'autospec_kill_tree' -e '_autospec_pt_descend' \
+             "$repo_root/scripts" 2>/dev/null || true)
+
+    [ "${#callers[@]}" -gt 0 ] || skip "no callers found"
+
+    for caller in "${callers[@]}"; do
+        local base
+        base="$(basename "$caller")"
+
+        # Each caller must source the shared helper.
+        if ! grep -q 'autospec-process-tree\.sh' "$caller"; then
+            echo "FAIL: $base does not source autospec-process-tree.sh" >&3
+            return 1
+        fi
+
+        # Each caller must NOT define its own kill-tree wrapper.
+        if grep -qE '^_?(local_)?kill_tree\(\)' "$caller" || \
+           grep -qE '^_explore_kill_tree\(\)' "$caller"; then
+            echo "FAIL: $base defines a local kill-tree function" >&3
+            return 1
+        fi
+    done
+}
