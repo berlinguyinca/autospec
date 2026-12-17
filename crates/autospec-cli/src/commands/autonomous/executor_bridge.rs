@@ -2026,7 +2026,7 @@ fn ensure_premerge_and_review(
             artifact_root: &artifact_root,
             runtime,
             model_output: None,
-            stall_timeout: Duration::from_secs(300),
+            stall_timeout: Duration::from_secs(600),
         }) {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -17347,7 +17347,7 @@ pub(crate) struct SupervisionConfig {
 impl Default for SupervisionConfig {
     fn default() -> Self {
         Self {
-            stall_timeout: Duration::from_secs(300),
+            stall_timeout: Duration::from_secs(600),
             poll_interval: Duration::from_millis(250),
         }
     }
