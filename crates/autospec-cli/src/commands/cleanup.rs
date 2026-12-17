@@ -371,6 +371,11 @@ mod tests {
     fn init_repo(label: &str) -> PathBuf {
         let dir = temp_root(label);
         std::fs::create_dir_all(&dir).unwrap();
+        // Canonicalize so the path matches what `git worktree list --porcelain`
+        // reports. On macOS `std::env::temp_dir()` is `/tmp`, but git resolves
+        // the symlink and reports `/private/tmp/...`; without this the test's
+        // `external_id == repo.to_str()` comparison fails on macOS only.
+        let dir = dir.canonicalize().unwrap_or(dir);
         git(&dir, &["init", "-q"]);
         git(&dir, &["config", "user.email", "cleanup@test"]);
         git(&dir, &["config", "user.name", "cleanup"]);
