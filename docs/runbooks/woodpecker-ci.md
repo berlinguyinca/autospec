@@ -148,7 +148,7 @@ or the two CIs test different software while both report green.
 | `codex` + `bwrap` | sha256-pinned musl tarball | same |
 | `gitleaks` | sha256-pinned tarball | same |
 | `trivy` | sha256-pinned tarball | same |
-| `semgrep` | **docker image digest** | **not installed — see below** |
+| `semgrep` | Docker image digest | Semgrep 1.173.0 wheel, SHA-256 pinned, installed in a venv |
 | `gh` | preinstalled on the runner | sha256-pinned tarball |
 | `ripgrep` | `sudo apt-get install ripgrep` | sha256-pinned tarball |
 | `yq` | preinstalled on the runner | sha256-pinned tarball |
@@ -181,18 +181,16 @@ $ DOCKER_HOST=tcp://127.0.0.1:1 docker compose -f compose.yaml config --format j
 {"name": ..., "services": {"web": ...}}   # exit 0, daemon untouched
 ```
 
-So the requirement is the `docker` **binary**, and the standalone Compose
-plugin is one statically-linked file that publishes a sha256 beside every
-asset. Installing it makes all 22 tests pass while starting no container, so
-`ci.def`'s refusal to carry a container runtime inside an unprivileged
-Apptainer container is neither worked around nor weakened -- there is nothing
-in this change for that refusal to object to.
+The gate extracts the pinned Docker client from its Debian package and installs
+the pinned Compose plugin in the client's plugin directory. It verifies both
+digests and runs `docker compose version` before the Rust tests. The CI image
+continues to run without a Docker daemon.
 
-The gate verifies the digest and then runs `docker compose version` before
-any test does. A missing or corrupt binary then fails `rust-tools` with its own
-message instead of failing 22 tests three gates later with
-`NORMALIZE_COMPOSE_CONFIG_EXEC`, which is how #4739 came to be misattributed in
-the first place.
+The resource observer's real-daemon test is opt-in. Run it on a Docker host:
+
+```sh
+cargo test -p autospec-core --lib observe_docker_against_real_daemon_when_present -- --ignored
+```
 
 `scripts/dev-bootstrap.sh` still runs, after those installs rather than
 instead of them. It prefers `apt` whenever `apt-get` exists — which it does in
@@ -234,7 +232,7 @@ statement of what a working checkout needs.
   pruned after two days. The rule is not relaxed and no test is skipped for
   it.
 - npm's global prefix is `/usr/local`, on the same read-only SIF, so the npm
-  tools install with `--prefix` into the workspace and are symlinked onto the
+  tools install with `--prefix "$CI_TOOLS"` and are symlinked onto the
   one PATH entry the gates add.
 - `CARGO_BUILD_JOBS` is capped at 4, below the 8 CPUs an agent asks Slurm for.
   An agent gets `--mem=18G` and rustc's peak is per codegen unit; an
@@ -246,25 +244,11 @@ statement of what a working checkout needs.
   single largest component of the pipeline's duration, and the first thing to
   change if it needs to come down.
 
-### Not reproduced: `semgrep`
+### Semgrep on the daemonless runner
 
-`build-test` pins semgrep as a **docker image digest**
-(`semgrep/semgrep@sha256:44dd022c…`) and puts a `docker run` wrapper on PATH.
-There is no docker in this image — `ci.def` refuses it deliberately — and a
-container runtime is the only way to run that exact artifact. Two alternatives
-were considered and rejected:
-
-- `pip install semgrep==1.173.0` is a different artifact with no digest pin.
-  Substituting it silently would mean the two CIs scan with different software
-  while both say "semgrep".
-- A shim on PATH satisfying `command -v semgrep` would turn the tests that
-  require it green by fabrication.
-
-`install.sh` declares `AUTOSPEC_EXECUTOR_SCANNERS="gitleaks semgrep trivy
-license-checker"` `readonly`, so the install suites that assert the scanner
-set cannot pass with semgrep absent. What that costs, exactly, is in the issue
-linked from the pull request that added these steps. GitHub Actions keeps
-asserting `build-test`, semgrep included, until it is resolved.
+The Rust tool setup verifies the SHA-256 of the Semgrep 1.173.0 Linux wheel
+before installing it in a dedicated virtual environment. The integration
+suite uses that executable to run the real scanner.
 
 ## Not reproduced from TeamCity
 

@@ -15,7 +15,7 @@
 //! schema its own `schema` field names.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autospec_core::protocol::negotiate::check_envelope;
 use autospec_core::protocol::schema_ir::load_dir;
@@ -199,54 +199,33 @@ const UNDERSTOOD_EXTENSIONS: &[&str] = &[];
 ///
 /// Returns an error instead of panicking: a broken layout is a diagnostic,
 /// not a crash.
-fn schemas_dir() -> Result<std::path::PathBuf, String> {
+fn schemas_dir() -> Result<PathBuf, String> {
     if let Some(override_dir) = std::env::var_os("AUTOSPEC_PROTOCOL_SCHEMAS") {
-        let dir = std::path::PathBuf::from(override_dir);
-        if has_protocol_schemas(&dir) {
-            return Ok(dir);
-        }
-        // The override may name the directory itself or its parent.
-        let nested = dir.join("schemas");
-        if has_protocol_schemas(&nested) {
-            return Ok(nested);
-        }
-        return Err(format!(
-            "AUTOSPEC_PROTOCOL_SCHEMAS does not hold protocol schemas: {}",
-            dir.display()
-        ));
+        let dir = PathBuf::from(override_dir);
+        return protocol_schemas_in(&dir).ok_or_else(|| {
+            format!(
+                "AUTOSPEC_PROTOCOL_SCHEMAS does not hold protocol schemas: {}",
+                dir.display()
+            )
+        });
     }
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::current_dir() {
-        candidates.push(dir);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        candidates.push(exe);
-    }
-    for start in candidates {
-        let mut dir = start.as_path();
-        loop {
-            if has_protocol_schemas(dir) {
-                // `has_protocol_schemas` accepts either the schemas directory
-                // itself or its parent; return the directory that holds them.
-                if dir.join("autospec-protocol-envelope.v1.schema.json").is_file() {
-                    return Ok(dir.to_path_buf());
-                }
-                return Ok(dir.join("schemas"));
+    for start in [std::env::current_dir(), std::env::current_exe()]
+        .into_iter()
+        .flatten()
+    {
+        for dir in start.ancestors() {
+            if let Some(schemas) = protocol_schemas_in(dir) {
+                return Ok(schemas);
             }
-            dir = dir.parent().ok_or_else(|| {
-                "cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)"
-                    .to_string()
-            })?;
         }
     }
-    Err(
-        "cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)".to_string(),
-    )
+    Err("cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)".to_string())
 }
 
-/// Whether `dir` holds the compiled v1 protocol schemas, either directly or
-/// as a `schemas/` child.
-fn has_protocol_schemas(dir: &std::path::Path) -> bool {
-    dir.join("autospec-protocol-envelope.v1.schema.json").is_file()
-        || dir.join("schemas/autospec-protocol-envelope.v1.schema.json").is_file()
+/// Return the directory containing the schemas, allowing a parent layout too.
+fn protocol_schemas_in(dir: &Path) -> Option<PathBuf> {
+    const ENVELOPE: &str = "autospec-protocol-envelope.v1.schema.json";
+    [dir.to_path_buf(), dir.join("schemas")]
+        .into_iter()
+        .find(|candidate| candidate.join(ENVELOPE).is_file())
 }

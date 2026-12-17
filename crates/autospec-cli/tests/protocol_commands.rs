@@ -7,8 +7,12 @@
 //! with the violated pointers, and unreadable input is a diagnostic, not a
 //! silent pass.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "support/temp_directory.rs"]
+mod temp_directory;
 
 fn autospec() -> Command {
     Command::new(env!("CARGO_BIN_EXE_autospec"))
@@ -173,5 +177,61 @@ fn the_command_is_listed_in_the_top_level_help() {
     assert!(
         stdout.contains("protocol"),
         "the protocol command is discoverable: {stdout}"
+    );
+}
+
+#[test]
+fn an_installed_binary_finds_schemas_from_an_unrelated_directory() {
+    let outside = temp_directory::unique("autospec-protocol-cwd");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let built_exe = Path::new(env!("CARGO_BIN_EXE_autospec"));
+    let installation = built_exe
+        .parent()
+        .expect("built executable directory")
+        .join(outside.file_name().expect("unique fixture name"));
+    let schemas = installation.join("schemas");
+    let bin = installation.join("bin");
+    fs::create_dir_all(&schemas).expect("create installed schemas directory");
+    fs::create_dir_all(&bin).expect("create installed bin directory");
+    let exe = bin.join(format!("autospec{}", std::env::consts::EXE_SUFFIX));
+    if fs::hard_link(built_exe, &exe).is_err() {
+        fs::copy(built_exe, &exe).expect("copy installed executable");
+    }
+    for entry in fs::read_dir(checkout.join("schemas")).expect("read checked-in schemas") {
+        let entry = entry.expect("read schema entry");
+        if entry.file_type().expect("schema file type").is_file() {
+            fs::copy(entry.path(), schemas.join(entry.file_name())).expect("copy schema");
+        }
+    }
+    let run = |override_dir: Option<&Path>| {
+        let mut command = Command::new(&exe);
+        command
+            .args(["protocol", "check"])
+            .arg(fixture("valid.json"))
+            .current_dir(&outside)
+            .env_remove("AUTOSPEC_PROTOCOL_SCHEMAS");
+        if let Some(dir) = override_dir {
+            command.env("AUTOSPEC_PROTOCOL_SCHEMAS", dir);
+        }
+        command.output().expect("run installed autospec")
+    };
+    let autodetected = run(None);
+    let overridden = run(Some(&installation));
+    let invalid_override = run(Some(&outside));
+    fs::remove_dir_all(installation).expect("remove installation fixture");
+    fs::remove_dir_all(outside).expect("remove working directory fixture");
+
+    for result in [autodetected, overridden] {
+        assert!(
+            result.status.success(),
+            "protocol check failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(invalid_override.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&invalid_override.stderr);
+    assert!(
+        stderr.contains("AUTOSPEC_PROTOCOL_SCHEMAS does not hold protocol schemas"),
+        "an invalid override must fail rather than falling back: {stderr}"
     );
 }

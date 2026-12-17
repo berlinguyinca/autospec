@@ -1,5 +1,9 @@
 # Woodpecker CI (ci.metabolomics.us) -- the autospec gate.
 #
+# After registering or repairing this repository in Woodpecker, check an actual
+# pull-request pipeline and its GitHub status before requiring it on main.
+# A successful webhook ping confirms delivery without exercising this gate.
+#
 # This replaces seven separate TeamCity build configurations, each of which
 # published its own commit status onto every pull request:
 #
@@ -174,10 +178,8 @@ steps:
   # CI for as long as one test had been failing. Here a red `rust-workspace-
   # test` still leaves the four behind it to report for themselves.
   #
-  # semgrep is NOT installed: `build-test` pins it as a docker image digest
-  # and there is no docker in this image. See gate_rust_tools in
-  # ops/ci/woodpecker-rust-gates.sh for what was rejected and why, and the PR
-  # that added these steps for what it costs.
+  # Semgrep runs from a digest-pinned Python wheel in a venv on this
+  # daemonless runner.
   - name: rust-tools
     image: bash
     depends_on: [checkout]

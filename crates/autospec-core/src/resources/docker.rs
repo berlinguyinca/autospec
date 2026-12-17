@@ -18,7 +18,8 @@
 //! Missing binary: when `docker` is not on `PATH`, the observer **fails open**
 //! — it returns an empty list and reports the `docker_unavailable` reason on
 //! stderr rather than erroring, so a host without Docker is not an error
-//! condition for Phase 1 observation.
+//! condition for Phase 1 observation. A missing local daemon socket also
+//! produces an unavailable observation. Other Docker failures are reported.
 
 use super::model::{ObservedResource, OwnershipClass, ResourceType};
 use crate::AutospecError;
@@ -92,24 +93,22 @@ fn observe_docker_at(bin: &Path) -> Result<Vec<ObservedResource>, AutospecError>
         return Ok(Vec::new());
     }
 
-    let mut out: Vec<ObservedResource> = Vec::new();
-
-    // Containers: `-a` includes stopped containers — a *stopped* leaked
-    // container is exactly what Phase 2 cleanup needs to see.
-    for observed in map_lines(run_docker_json(bin, CONTAINERS_CMD)?, container_from_json)? {
-        out.push(observed);
-    }
-    // Images (carry `size_bytes` from Docker's human-readable Size).
-    for observed in map_lines(run_docker_json(bin, IMAGES_CMD)?, image_from_json)? {
-        out.push(observed);
-    }
-    // Volumes.
-    for observed in map_lines(run_docker_json(bin, VOLUMES_CMD)?, volume_from_json)? {
-        out.push(observed);
-    }
-    // Networks.
-    for observed in map_lines(run_docker_json(bin, NETWORKS_CMD)?, network_from_json)? {
-        out.push(observed);
+    type Convert = fn(&serde_json::Value) -> Option<ObservedResource>;
+    let listings: [(&[&str], Convert); 4] = [
+        (CONTAINERS_CMD, container_from_json),
+        (IMAGES_CMD, image_from_json),
+        (VOLUMES_CMD, volume_from_json),
+        (NETWORKS_CMD, network_from_json),
+    ];
+    let mut out = Vec::new();
+    for (subcommand, convert) in listings {
+        let Some(lines) = run_docker_json(bin, subcommand)? else {
+            eprintln!( // autospec:allow-output — documented unavailable observation
+                "WARN: resources::docker: {REASON_DOCKER_UNAVAILABLE} — Docker daemon socket unavailable; returning empty list"
+            );
+            return Ok(Vec::new());
+        };
+        out.extend(map_lines(lines, convert)?);
     }
 
     Ok(out)
@@ -139,7 +138,7 @@ fn map_lines(
 /// lines. Every argument (including the literal `{{json .}}` format string) is
 /// passed through the argument vector — never via a shell — and every
 /// subcommand in this module is read-only (see the module docs).
-fn run_docker_json(bin: &Path, subcommand: &[&str]) -> Result<Vec<String>, AutospecError> {
+fn run_docker_json(bin: &Path, subcommand: &[&str]) -> Result<Option<Vec<String>>, AutospecError> {
     let mut args: Vec<&str> = subcommand.to_vec();
     args.push("--format");
     args.push("{{json .}}");
@@ -151,6 +150,9 @@ fn run_docker_json(bin: &Path, subcommand: &[&str]) -> Result<Vec<String>, Autos
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if local_daemon_unavailable(&stderr) {
+            return Ok(None);
+        }
         return Err(AutospecError::other(format!(
             "docker {} failed ({}): {}",
             subcommand.join(" "),
@@ -159,10 +161,18 @@ fn run_docker_json(bin: &Path, subcommand: &[&str]) -> Result<Vec<String>, Autos
         )));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|l| l.to_string())
-        .collect())
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    ))
+}
+
+fn local_daemon_unavailable(stderr: &str) -> bool {
+    stderr.starts_with("failed to connect to the docker API at unix://")
+        && (stderr.trim_end().ends_with("connect: no such file or directory")
+            || stderr.trim_end().ends_with("connect: connection refused"))
 }
 
 // ── per-type JSON → ObservedResource ────────────────────────────────────────
@@ -512,6 +522,18 @@ mod tests {
         assert_eq!(REASON_DOCKER_UNAVAILABLE, "docker_unavailable");
     }
 
+    #[test]
+    fn only_unavailable_unix_daemon_errors_are_tolerated() {
+        let local = "failed to connect to the docker API at unix:///var/run/docker.sock: dial unix /var/run/docker.sock: ";
+        assert!(local_daemon_unavailable(&format!("{local}connect: no such file or directory\n")));
+        assert!(local_daemon_unavailable(&format!("{local}connect: connection refused")));
+        assert!(!local_daemon_unavailable(&format!("{local}connect: permission denied")));
+        assert!(!local_daemon_unavailable(
+            "failed to connect to the docker API at tcp://127.0.0.1:2376: connect: connection refused"
+        ));
+        assert!(!local_daemon_unavailable("unknown flag: --format"));
+    }
+
     // ── no-destructive-command guard ────────────────────────────────────────
 
     #[test]
@@ -529,14 +551,21 @@ mod tests {
         }
     }
 
-    // ── real-daemon integration (skips when docker is absent) ──────────────
+    // ── real-daemon integration ─────────────────────────────────
 
     #[test]
+    #[ignore = "requires a real Docker daemon; run with --ignored on a Docker host"]
     fn observe_docker_against_real_daemon_when_present() {
-        if resolve_docker_binary().is_none() {
-            eprintln!("SKIP: docker not available in this environment"); // autospec:allow-output — test SKIP notice
-            return;
-        }
+        let bin = resolve_docker_binary().expect("Docker CLI must be installed");
+        let info = Command::new(&bin)
+            .args(["info", "--format", "{{.ServerVersion}}"])
+            .output()
+            .expect("Docker CLI must start");
+        assert!(
+            info.status.success() && !info.stdout.is_empty(),
+            "real Docker daemon must be reachable: {}",
+            String::from_utf8_lossy(&info.stderr)
+        );
         let resources = observe_docker().expect("observe_docker against real daemon");
         for r in &resources {
             assert!(!r.external_id.is_empty());

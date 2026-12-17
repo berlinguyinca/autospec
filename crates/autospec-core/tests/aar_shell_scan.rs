@@ -246,7 +246,14 @@ fn a_function_name_that_is_not_an_identifier_yields_no_symbol() {
 fn an_indented_declaration_is_still_collected() {
     let (symbols, dependencies, interfaces) = sh("\tfunction deep\n");
     assert_eq!(symbols, vec!["deep".to_string()]);
-    assert!(!dependencies.is_empty() || true);
+    assert!(
+        dependencies.is_empty(),
+        "a function declaration does not source a file"
+    );
+    assert!(
+        interfaces.is_empty(),
+        "a function declaration does not introduce a flag"
+    );
 
     let (_, dependencies, _) = sh("        source indented.sh\n");
     assert_eq!(dependencies, vec!["indented.sh".to_string()]);
@@ -257,4 +264,5 @@ fn leading_whitespace_does_not_affect_collection() {
     let (symbols, dependencies, interfaces) = sh("    function indented\n\tsource deep.sh\n");
     assert_eq!(symbols, vec!["indented".to_string()]);
     assert_eq!(dependencies, vec!["deep.sh".to_string()]);
+    assert!(interfaces.is_empty());
 }

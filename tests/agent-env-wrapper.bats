@@ -175,6 +175,6 @@ run_pty() {
 }
 
 @test "wrapper is bash 3.2 safe and shellcheck clean" {
-  ! grep -nE 'declare -A|mapfile|readarray|\$\{[a-z_]+,,\}|\$\{[a-z_]+\^\^\}|&>>|\|&' "$WRAPPER"
+  if grep -nE 'declare -A|mapfile|readarray|\$\{[a-z_]+,,\}|\$\{[a-z_]+\^\^\}|&>>|\|&' "$WRAPPER"; then false; else [ "$?" -eq 1 ]; fi
   if command -v shellcheck >/dev/null; then shellcheck "$WRAPPER"; fi
 }

@@ -102,12 +102,12 @@ gc_worktree() { # name branch
     git -C "$PRIMARY" push -q origin main
     git -C "$WT" fetch -q origin
     git -C "$WT" merge -q --no-ff --no-edit origin/main     # local-only merge commit
-    # then the work lands on main as a patch-equivalent commit (squash/cherry-pick)
     git -C "$PRIMARY" cherry-pick "$(git -C "$WT" rev-parse HEAD^1)" >/dev/null
     git -C "$PRIMARY" push -q origin main
     git -C "$WT" fetch -q origin
     [ -n "$(git -C "$WT" rev-list --merges origin/main..HEAD)" ]
-    ! git -C "$WT" cherry origin/main HEAD | grep -q '^+'   # cherry alone would say "pushed"
+    cherry="$(git -C "$WT" cherry origin/main HEAD)"
+    [[ $cherry != +* && $cherry != *$'\n+'* ]]
     run bash "$DH" cleanup-worktree "$WT"
     [ "$status" -eq 1 ]
     [ -d "$WT" ]
