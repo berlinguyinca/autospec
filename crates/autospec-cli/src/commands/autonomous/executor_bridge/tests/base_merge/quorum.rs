@@ -92,7 +92,7 @@ fn executor_gate_a_quorum_refusal_never_merges_and_is_not_retried() {
         bridge::BridgeFailureKind::InvariantNeedsHuman,
         "a policy refusal needs a human; the conductor retries Transient 3 times"
     );
-    assert!(!merged.exists(), "gh pr merge must not run");
+    assert!(!merged.exists(), "a rejected quorum must prevent the merge");
     assert_ne!(phase, bridge::BridgePhase::Merged);
     // the closest real entry: the conductor's receipt for this failure is Blocked, never Retryable
     let receipt = crate::commands::autonomous::ExecutorReceipt::failed(&failure);
