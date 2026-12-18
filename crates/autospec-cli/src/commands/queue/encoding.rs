@@ -1,5 +1,3 @@
-use super::*;
-
 pub(super) fn numbers_json(numbers: &[u64]) -> String {
     format!(
         "[{}]",

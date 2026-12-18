@@ -1,3 +1,4 @@
+use super::super::gh_read::run_gh_read_with_retry_in;
 use super::*;
 
 pub(super) fn fetch_required_checks(
@@ -7,8 +8,9 @@ pub(super) fn fetch_required_checks(
     let pull_request = state
         .pr
         .ok_or_else(|| "executor CI fetch requires a pull request".to_string())?;
-    let output = Command::new(&adapter.gh)
-        .args([
+    let output = run_gh_read_with_retry_in(
+        &adapter.gh,
+        &[
             "pr",
             "view",
             &pull_request.to_string(),
@@ -16,17 +18,15 @@ pub(super) fn fetch_required_checks(
             &state.identity.repository,
             "--json",
             "headRefOid,statusCheckRollup",
-        ])
-        .envs(&adapter.environment)
-        .output()
-        .map_err(|error| {
-            BridgeRunFailure::transient(format!("fetch executor exact-head checks: {error}"))
-        })?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(BridgeRunFailure::transient(format!(
-            "fetch executor exact-head checks returned no evidence: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        ],
+        &adapter.environment,
+        "fetch executor exact-head checks",
+    )
+    .map_err(|e| BridgeRunFailure::transient(e.message))?;
+    if output.stdout.is_empty() {
+        return Err(BridgeRunFailure::transient(
+            "fetch executor exact-head checks returned no evidence",
+        ));
     }
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|error| {
         BridgeRunFailure::invariant(format!("parse executor exact-head checks: {error}"))
@@ -103,26 +103,22 @@ pub(super) fn list_bridge_comments(
         "repos/{}/issues/{}/comments",
         state.identity.repository, state.identity.issue
     );
-    let output = Command::new(&adapter.gh)
-        .args(["api", &endpoint, "--paginate", "--slurp"])
-        .envs(&adapter.environment)
-        .output()
-        .map_err(|error| {
-            BridgeRunFailure::transient(format!("list executor issue comments: {error}"))
-        })?;
-    if !output.status.success() {
-        return Err(BridgeRunFailure::transient(format!(
-            "list executor issue comments failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
+    let output = run_gh_read_with_retry_in(
+        &adapter.gh,
+        &["api", &endpoint, "--paginate", "--slurp"],
+        &adapter.environment,
+        "list executor issue comments",
+    )
+    .map_err(|e| BridgeRunFailure::transient(e.message))?;
     crate::commands::claim::parse_paginated_comments_json(&String::from_utf8_lossy(&output.stdout))
         .map_err(|error| {
             BridgeRunFailure::invariant(format!("parse executor issue comments: {error}"))
         })
 }
 
-pub(super) fn configured_advisory_checks(adapter: &DraftPrAdapter) -> Result<BTreeSet<String>, String> {
+pub(super) fn configured_advisory_checks(
+    adapter: &DraftPrAdapter,
+) -> Result<BTreeSet<String>, String> {
     let value = adapter
         .environment
         .get(&OsString::from("AUTOSPEC_PR_ADVISORY_CHECKS"))
