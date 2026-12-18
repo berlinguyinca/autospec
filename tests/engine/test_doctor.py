@@ -79,7 +79,17 @@ def test_doctor_json_flag_emits_valid_json(capsys):
     out = capsys.readouterr().out
     parsed = json.loads(out)
     assert isinstance(parsed, list)
-    assert len(parsed) == 8  # one entry per check
+    assert sorted(entry["check"] for entry in parsed) == [
+        "adapters importable",
+        "claude binary",
+        "codex binary",
+        "herdr skip",
+        "monitor PIDs",
+        "opencode binary",
+        "recent events",
+        "tmux",
+        "transcripts writable",
+    ]
     for entry in parsed:
         assert "check" in entry
         assert "result" in entry
