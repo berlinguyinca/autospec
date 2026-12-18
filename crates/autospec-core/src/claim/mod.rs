@@ -1795,7 +1795,8 @@ fn parse_executor_result_evidence_comment(body: &str) -> Result<ExecutorResultEv
     ExecutorResultEvidence::parse_json(payload.trim())
 }
 
-fn closes_issue(body: &str, issue: u64) -> bool {
+/// Whether a body names this local issue with an explicit closing keyword.
+pub fn closes_issue(body: &str, issue: u64) -> bool {
     let body = body.to_ascii_lowercase();
     let issue = format!("#{issue}");
     [
@@ -2103,53 +2104,5 @@ pub fn terminal_merged_comment_exists(comments: &[RemoteComment]) -> bool {
     })
 }
 
-fn take_required(object: &mut BTreeMap<String, JsonValue>, key: &str) -> Result<JsonValue, String> {
-    object
-        .remove(key)
-        .ok_or_else(|| format!("run-state record missing required key: {key}"))
-}
-
-fn take_optional_string(
-    object: &mut BTreeMap<String, JsonValue>,
-    key: &str,
-    context: &str,
-) -> Result<Option<String>, String> {
-    match object.remove(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(value)) => Ok(Some(value)),
-        Some(_) => Err(format!("{context} {key} must be a JSON string or null")),
-    }
-}
-
-fn require_only_keys(object: &BTreeMap<String, JsonValue>, allowed: &[&str]) -> Result<(), String> {
-    for key in object.keys() {
-        if !allowed.contains(&key.as_str()) {
-            return Err(format!("unknown run-state record key: {key}"));
-        }
-    }
-    Ok(())
-}
-
-fn escape_json(value: &str) -> String {
-    value
-        .chars()
-        .flat_map(|character| match character {
-            '"' => "\\\"".chars().collect::<Vec<_>>(),
-            '\\' => "\\\\".chars().collect::<Vec<_>>(),
-            '\n' => "\\n".chars().collect::<Vec<_>>(),
-            '\r' => "\\r".chars().collect::<Vec<_>>(),
-            '\t' => "\\t".chars().collect::<Vec<_>>(),
-            character if character.is_control() => format!("\\u{:04x}", character as u32)
-                .chars()
-                .collect::<Vec<_>>(),
-            character => vec![character],
-        })
-        .collect()
-}
-
-fn optional_json_string(value: Option<&str>) -> String {
-    value.map_or_else(
-        || "null".to_string(),
-        |value| format!("\"{}\"", escape_json(value)),
-    )
-}
+mod record_json;
+use record_json::*;

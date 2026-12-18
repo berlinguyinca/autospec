@@ -66,6 +66,8 @@ scripts remain operational surfaces while V62+ commands mature.
 | `autospec autonomous drain --repo OWNER/REPO --repo-dir DIR [--stall-secs N] [--poll-secs N]` | yes | directly supervises the fixed `codex exec ... $autospec-run` child, preserving local/external progress and terminating only a genuinely stalled live child |
 | `autospec autonomous blast-radius --changed-files FILE [--fenced-surfaces YML] [--json]` | yes | classifies changed paths against configured fenced surfaces; fenced matches exit non-zero and report quarantine evidence |
 | `autospec autonomous main-health --repo OWNER/REPO --repo-dir DIR [--branch BRANCH] [--json]` | yes | runs the Rust repository-local mainline-health probe without dispatching work |
+| `autospec autonomous roadmap preflight` / `status` / `audit` | yes | [Inspect roadmap permissions, issue holds and merge evidence](runbooks/ROADMAP_AUTONOMY.md) |
+| `autospec autonomous roadmap authorize` / `revoke` | no | Confirm a checkout-specific grant at a terminal or revoke it |
 | `autospec autonomous start --repo OWNER/REPO --repo-dir DIR [--epic N] [--max-cycles N] [--poll-interval-sec N]` | no | refreshes to the checkout's exact immutable runtime, creates or adopts one verified run epic, then launches a lease-owned conductor |
 | `autospec autonomous resume --epic N --repo OWNER/REPO --repo-dir DIR` | no | verifies and reconstructs a managed accountability epic, reopening a closed or parked epic when safe, before conductor spawn |
 | `autospec autonomous run-foreground --repo OWNER/REPO --repo-dir DIR [--branch BRANCH]` | no | runs one native foreground cycle when invoked directly; a child launched by `start` inherits lifecycle ownership and repeats cycles |

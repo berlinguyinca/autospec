@@ -155,7 +155,7 @@ pub(super) fn deferred_candidate_cycle(
 ///
 /// A claim is lost from `Claim`, which cannot retire directly, so pause first and
 /// then retire -- `RetireObsoleteSelection` admits any paused selection.
-fn retire_deferred_selection(state: ConductorState) -> Result<ConductorState, String> {
+pub(super) fn retire_deferred_selection(state: ConductorState) -> Result<ConductorState, String> {
     let state = if state.phase() == ConductorPhase::Paused {
         state
     } else {
@@ -306,7 +306,9 @@ fn governor_safe_reason(reason: String) -> String {
 /// Retirement goes through `RetireObsoleteSelection` rather than `AbandonTerminal`
 /// because the latter admits only a blocked outcome, terminal retirement, or retry
 /// exhaustion; both raise the identical `abandon_exhausted`.
-fn blocked_cycle_continuation(state: ConductorState) -> Result<(ConductorState, bool), String> {
+pub(super) fn blocked_cycle_continuation(
+    state: ConductorState,
+) -> Result<(ConductorState, bool), String> {
     if state.phase() != ConductorPhase::Paused
         || deliberate_stop(&state)
         || matches!(

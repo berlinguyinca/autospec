@@ -283,6 +283,7 @@ fn supported_host_admission_helper() {
     let invocation_id = format!("42-{}", lease.claim_id);
     let _harness_adapter = set_test_executor_harness_exact(HARNESS_HELPER);
     let request = ExecutorBridgeRequest {
+        roadmap: None,
         repository: repository.clone(),
         repository_path: fs::canonicalize(&repo).expect("canonical admission repo"),
         issue: 42,

@@ -2453,6 +2453,7 @@ pub(crate) enum ExecutorResultRecord {
 }
 
 pub(crate) struct ExecutorSuccessBinding<'a> {
+    pub(crate) adopted_body_digest: Option<&'a str>,
     pub(crate) claim_id: &'a str,
     pub(crate) commit: &'a str,
     pub(crate) premerge_receipt: &'a str,
@@ -2807,7 +2808,17 @@ pub(crate) fn record_executor_result_with_receipt(
             let pull_requests = list_open_pull_requests(repo)?;
             if !pull_requests.iter().any(|candidate| {
                 candidate.number == pull_request
-                    && is_executor_result_pull_request(candidate, issue, branch)
+                    && match success.adopted_body_digest {
+                        None => is_executor_result_pull_request(candidate, issue, branch),
+                        Some(digest) => {
+                            !candidate.is_draft
+                                && candidate.head_ref_name == branch
+                                && autospec_core::claim::closes_issue(&candidate.body, issue)
+                                && autospec_core::autonomous::waterfall::sha256_hex(
+                                    candidate.body.as_bytes(),
+                                ) == digest
+                        }
+                    }
                     && candidate.head_ref_oid == success.commit
             }) {
                 return Ok(ExecutorResultRecord::EvidenceUnavailable);
@@ -7135,7 +7146,10 @@ impl AttemptLiveness {
     }
 }
 
-pub(crate) fn attempt_liveness(repo: &str, branch: &str) -> Result<AttemptLiveness, CommandFailure> {
+pub(crate) fn attempt_liveness(
+    repo: &str,
+    branch: &str,
+) -> Result<AttemptLiveness, CommandFailure> {
     if branch.trim().is_empty() {
         return Ok(AttemptLiveness::NoBranch);
     }
@@ -7598,62 +7612,4 @@ use lease::{
 mod tests;
 
 #[cfg(test)]
-mod branch_live_tests {
-    use super::super::CommandFailureKind;
-    use super::*;
-
-    #[test]
-    fn liveness_reasons_separate_live_and_abandoned_facts() {
-        assert!(AttemptLiveness::Worktree.is_live());
-        assert!(AttemptLiveness::OpenPr.is_live());
-        assert!(AttemptLiveness::MergedPr.is_live());
-        assert!(!AttemptLiveness::NoBranch.is_live());
-        assert!(!AttemptLiveness::Abandoned.is_live());
-
-        assert_eq!(AttemptLiveness::OpenPr.reason(), "open-pr");
-        assert_eq!(AttemptLiveness::MergedPr.reason(), "merged-pr");
-        assert_eq!(AttemptLiveness::Worktree.reason(), "worktree-checked-out");
-        assert_eq!(AttemptLiveness::NoBranch.reason(), "branch-missing");
-        assert_eq!(AttemptLiveness::Abandoned.reason(), "no-open-or-merged-pr");
-    }
-
-    #[test]
-    fn an_empty_branch_is_abandoned_without_any_lookup() {
-        let liveness = attempt_liveness("example/repo", "   ")
-            .expect("no git or gh call is made for an empty branch");
-        assert_eq!(liveness, AttemptLiveness::NoBranch);
-        assert!(!liveness.is_live());
-    }
-
-    #[test]
-    fn branch_live_requires_a_branch_positional() {
-        let failure = branch_live(&[]).expect_err("no branch given");
-        assert_eq!(failure.kind, CommandFailureKind::Diagnostic);
-        assert!(failure
-            .message
-            .contains("usage: autospec claim branch-live"));
-    }
-
-    #[test]
-    fn branch_live_rejects_flags() {
-        let failure = branch_live(&["--branch".to_string(), "feat/issue-1".to_string()])
-            .expect_err("flags are rejected");
-        assert!(failure
-            .message
-            .contains("unknown autospec claim branch-live option"));
-    }
-
-    #[test]
-    fn branch_live_rejects_extra_positionals() {
-        let failure = branch_live(&["a".into(), "b".into(), "c".into()])
-            .expect_err("at most a branch and a repo");
-        assert!(failure
-            .message
-            .contains("usage: autospec claim branch-live"));
-    }
-
-    #[test]
-    fn branch_live_help_never_fails() {
-        branch_live(&["--help".to_string()]).expect("help never fails");
-    }
-}
+mod branch_live_tests;

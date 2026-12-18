@@ -60,6 +60,7 @@ pub(crate) mod gh_read;
 mod main_health_output;
 mod one_shot_selector;
 mod program;
+mod roadmap;
 use one_shot_selector::{
     load_one_shot_selector, one_shot_selector_consumed, persist_one_shot_selector,
 };
@@ -82,6 +83,7 @@ mod restart_policy_tests;
 #[cfg(test)]
 #[path = "autonomous/review_governance_tests.rs"]
 mod review_governance_tests;
+mod scheduling;
 mod supervisor;
 #[allow(dead_code)]
 mod tier15;
@@ -168,6 +170,7 @@ struct Options {
     log_path: String,
     max_cycles: String,
     budget_tokens: Option<u64>,
+    roadmap_id: Option<String>,
     budget_issues: Option<u64>,
     no_digest: bool,
     health_branch: Option<String>,
@@ -201,6 +204,7 @@ impl Default for Options {
             log_path: String::new(),
             max_cycles: String::new(),
             budget_tokens: None,
+            roadmap_id: None,
             budget_issues: None,
             no_digest: false,
             health_branch: None,
@@ -275,6 +279,9 @@ fn dispatch_early_route(args: &[String]) -> Option<Result<(), CommandFailure>> {
 }
 
 pub fn run(args: &[String]) -> Result<(), CommandFailure> {
+    if args.first().is_some_and(|s| s == "roadmap") {
+        return roadmap::cli(&args[1..]);
+    }
     if let Some(result) = dispatch_early_route(args) {
         return result;
     }
@@ -282,10 +289,18 @@ pub fn run(args: &[String]) -> Result<(), CommandFailure> {
         print_help();
         return Ok(());
     }
-    let options = parse(args).map_err(CommandFailure::diagnostic)?;
+    let mut options = parse(args).map_err(CommandFailure::diagnostic)?;
     let launch_mode = validate_launch_mode(&options).map_err(CommandFailure::diagnostic)?;
     if is_launch_preview(&options) {
         return preview_launch(&options, launch_mode);
+    }
+    if !options.dry_run
+        && matches!(
+            options.subcommand.as_str(),
+            "start" | "restart" | "resume" | "run-foreground"
+        )
+    {
+        roadmap::before_launch(&mut options).map_err(CommandFailure::diagnostic)?;
     }
     if requires_autonomous_runtime_support(&options, launch_mode) {
         executor_bridge::ensure_autonomous_runtime_supported()
@@ -2730,7 +2745,8 @@ fn run_foreground_with_lease(
         persist_lifecycle_decision(layout, &lifecycle).map_err(CommandFailure::diagnostic)?;
         return Ok(ForegroundCompletion::Lifecycle(lifecycle));
     }
-    let initial_plan = queue::ready_plan_for(&layout.repo, 1).map_err(command_error);
+    let allowed = scheduling::scope(options, layout).map_err(CommandFailure::diagnostic)?;
+    let initial_plan = scheduling::ready(layout, options, allowed.as_deref(), 1);
     if options.issue.is_none() {
         if let Some(issue) = initial_plan
             .as_ref()
@@ -2757,14 +2773,173 @@ fn run_foreground_with_lease(
     let state_path = foreground_state_path(layout, scope);
     let mut state =
         load_foreground_state(&state_path, layout, scope).map_err(CommandFailure::diagnostic)?;
-    let orphaned_executor_receipt = state.phase() == ConductorPhase::Paused
+    if !orphaned_receipt(&state)
+        && blocked_cycle::no_ready_selection_pause(&state).map_err(CommandFailure::diagnostic)?
+    {
+        let ready = initial_plan.as_ref().map_err(|reason| {
+            CommandFailure::diagnostic(format!("cannot recheck paused foreground queue: {reason}"))
+        })?;
+        if ready.batch.is_empty()
+            && !(options.issue.is_none() && allowed.is_some() && ready.gate_counts.candidate == 0)
+        {
+            return Ok(ForegroundCompletion::State(Box::new(state)));
+        }
+        state = ConductorState::new(state.repo(), state.scope(), state.retry_limit())
+            .map_err(CommandFailure::diagnostic)?;
+        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
+    }
+    if state.phase() != ConductorPhase::Scan {
+        scheduling::validate_scope(&state, allowed.as_deref())?;
+        return recover_foreground_selection(
+            layout,
+            options,
+            &health.branch,
+            state_path,
+            state,
+            continuous,
+        );
+    }
+    // Scan, review, selection, and admission must all observe the synchronized
+    // integration base.
+    let synchronized = synchronize_fresh_selection_base(
+        Path::new(&options.repo_dir),
+        &health.branch,
+        state.phase(),
+        state.selected_issue(),
+    );
+    if let Err(reason) = synchronized {
+        let dirty_checkout = format!(
+            "integration base {} checkout has uncommitted work",
+            health.branch
+        );
+        if continuous && reason == dirty_checkout {
+            let state = state
+                .record_no_progress_cycle("integration_base_dirty")
+                .map_err(CommandFailure::diagnostic)?;
+            record_accountability_event_once(
+                layout,
+                accountability_event(
+                    accountability::EventKind::Blocked,
+                    "Quarantined Tier 1 because the integration checkout is dirty",
+                    "Autospec preserves operator work instead of overwriting or stashing it",
+                    "integration_base_dirty; next=restart with a clean dedicated checkout",
+                )?,
+                true,
+            )?;
+            persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
+            return Ok(ForegroundCompletion::State(Box::new(state)));
+        }
+        return Err(CommandFailure::diagnostic(reason).into());
+    }
+
+    if continuous && options.issue.is_none() {
+        if let Some(completion) = scheduling::run(
+            layout,
+            options,
+            lease,
+            &health.branch,
+            &state,
+            &initial_plan,
+            allowed.as_deref(),
+        )? {
+            return Ok(completion);
+        }
+    }
+    if options.issue.is_none()
+        && initial_plan
+            .as_ref()
+            .is_ok_and(|p| p.gate_counts.candidate == 0)
+    {
+        if let Some(grant) = roadmap::pinned(options, &layout.repo)
+        .map_err(CommandFailure::diagnostic)?
+        {
+            let checked = roadmap::finish(&grant).map_err(CommandFailure::diagnostic)?;
+            if checked {
+                let complete = state
+                    .transition(ConductorEvent::ScanEmpty)
+                    .map_err(CommandFailure::diagnostic)?;
+                persist_foreground_state(&state_path, &complete)
+                    .map_err(CommandFailure::diagnostic)?;
+                return Ok(ForegroundCompletion::State(Box::new(complete)));
+            }
+            return Ok(ForegroundCompletion::State(Box::new(state)));
+        }
+    }
+    let waterfall_policy = waterfall_policy::WaterfallPolicy::from_config(config)
+        .map_err(CommandFailure::diagnostic)?;
+    let (state, found_work) = scan_foreground(
+        layout,
+        Path::new(&options.repo_dir),
+        lease,
+        config,
+        &waterfall_policy,
+        state,
+        initial_plan,
+    )
+    .map_err(CommandFailure::diagnostic)?;
+    if !found_work {
+        let reason = state
+            .terminal_reason()
+            .unwrap_or("scan_no_progress")
+            .to_string();
+        let state = state
+            .record_no_progress_cycle(reason)
+            .map_err(CommandFailure::diagnostic)?;
+        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
+        return Ok(ForegroundCompletion::State(Box::new(state)));
+    }
+    let state =
+        review_foreground(layout, state, allowed.as_deref()).map_err(CommandFailure::diagnostic)?;
+    let ready = scheduling::ready(layout, options, allowed.as_deref(), 1)
+        .map_err(CommandFailure::diagnostic)?;
+    scheduling::report_blockers(&ready);
+    let selection = select_foreground(layout, options, lease, state, ready.batch.first())?;
+    let (state, selected) = match selection {
+        ForegroundSelectionResult::Lifecycle(lifecycle) => {
+            return Ok(ForegroundCompletion::Lifecycle(lifecycle));
+        }
+        ForegroundSelectionResult::State(state, selected) => (*state, selected),
+    };
+    let Some(selected) = selected else {
+        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
+        return Ok(ForegroundCompletion::State(Box::new(state)));
+    };
+    persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
+    match dispatch_foreground(
+        layout,
+        options,
+        lease,
+        &state_path,
+        state,
+        selected,
+        &health.branch,
+    )? {
+        ForegroundDispatchResult::State(state) => Ok(ForegroundCompletion::State(state)),
+        ForegroundDispatchResult::Lifecycle(lifecycle) => {
+            Ok(ForegroundCompletion::Lifecycle(lifecycle))
+        }
+    }
+}
+
+fn orphaned_receipt(state: &ConductorState) -> bool {
+    state.phase() == ConductorPhase::Paused
         && state.selected_issue().is_none()
         && matches!(
             state.last_outcome(),
             Some(ConductorOutcome::Blocked(reason))
                 if reason == blocked_cycle::EXECUTOR_RECEIPT_FAILURE_PAUSE
-        );
-    if orphaned_executor_receipt {
+        )
+}
+
+fn recover_foreground_selection(
+    layout: &RunLayout,
+    options: &Options,
+    base_branch: &str,
+    state_path: PathBuf,
+    mut state: ConductorState,
+    continuous: bool,
+) -> Result<ForegroundCompletion, ForegroundFailure> {
+    if orphaned_receipt(&state) {
         if let Some(acquisition) =
             read_claim_acquisition_receipt(&state_path).map_err(CommandFailure::diagnostic)?
         {
@@ -2792,17 +2967,6 @@ fn run_foreground_with_lease(
             .map_err(CommandFailure::diagnostic)?;
         persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
         return Ok(ForegroundCompletion::State(Box::new(state)));
-    }
-    if blocked_cycle::no_ready_selection_pause(&state).map_err(CommandFailure::diagnostic)? {
-        let ready = initial_plan.as_ref().map_err(|reason| {
-            CommandFailure::diagnostic(format!("cannot recheck paused foreground queue: {reason}"))
-        })?;
-        if ready.batch.is_empty() {
-            return Ok(ForegroundCompletion::State(Box::new(state)));
-        }
-        state = ConductorState::new(state.repo(), state.scope(), state.retry_limit())
-            .map_err(CommandFailure::diagnostic)?;
-        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
     }
     if state.phase() == ConductorPhase::Paused
         && !matches!(
@@ -3020,6 +3184,7 @@ fn run_foreground_with_lease(
         }
         let (title, body) = queue::issue_title_body(&layout.repo, issue)?;
         let selection = ForegroundSelection {
+            roadmap: plan_roadmap_dispatch(layout, options, issue, base_branch, lease.as_ref())?,
             issue,
             title,
             body,
@@ -3032,7 +3197,7 @@ fn run_foreground_with_lease(
             state,
             selection,
             lease,
-            &health.branch,
+            base_branch,
         )? {
             ForegroundDispatchResult::State(state) => Ok(ForegroundCompletion::State(state)),
             ForegroundDispatchResult::Lifecycle(lifecycle) => {
@@ -3043,96 +3208,11 @@ fn run_foreground_with_lease(
     if foreground_state_is_retained(&state) {
         return Ok(ForegroundCompletion::State(Box::new(state)));
     }
-    if state.phase() != ConductorPhase::Scan {
-        return Err(CommandFailure::diagnostic(format!(
-            "foreground conductor requires recovery from {:?}",
-            state.phase()
-        ))
-        .into());
-    }
-    // Scan, review, selection, and admission must all observe the synchronized
-    // integration base.
-    let synchronized = synchronize_fresh_selection_base(
-        Path::new(&options.repo_dir),
-        &health.branch,
-        state.phase(),
-        state.selected_issue(),
-    );
-    if let Err(reason) = synchronized {
-        let dirty_checkout = format!(
-            "integration base {} checkout has uncommitted work",
-            health.branch
-        );
-        if continuous && reason == dirty_checkout {
-            let state = state
-                .record_no_progress_cycle("integration_base_dirty")
-                .map_err(CommandFailure::diagnostic)?;
-            record_accountability_event_once(
-                layout,
-                accountability_event(
-                    accountability::EventKind::Blocked,
-                    "Quarantined Tier 1 because the integration checkout is dirty",
-                    "Autospec preserves operator work instead of overwriting or stashing it",
-                    "integration_base_dirty; next=restart with a clean dedicated checkout",
-                )?,
-                true,
-            )?;
-            persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
-            return Ok(ForegroundCompletion::State(Box::new(state)));
-        }
-        return Err(CommandFailure::diagnostic(reason).into());
-    }
-
-    let waterfall_policy = waterfall_policy::WaterfallPolicy::from_config(config)
-        .map_err(CommandFailure::diagnostic)?;
-    let (state, found_work) = scan_foreground(
-        layout,
-        Path::new(&options.repo_dir),
-        lease,
-        config,
-        &waterfall_policy,
-        state,
-        initial_plan,
-    )
-    .map_err(CommandFailure::diagnostic)?;
-    if !found_work {
-        let reason = state
-            .terminal_reason()
-            .unwrap_or("scan_no_progress")
-            .to_string();
-        let state = state
-            .record_no_progress_cycle(reason)
-            .map_err(CommandFailure::diagnostic)?;
-        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
-        return Ok(ForegroundCompletion::State(Box::new(state)));
-    }
-    let state = review_foreground(layout, state).map_err(CommandFailure::diagnostic)?;
-    let selection = select_foreground(layout, options, lease, state)?;
-    let (state, selected) = match selection {
-        ForegroundSelectionResult::Lifecycle(lifecycle) => {
-            return Ok(ForegroundCompletion::Lifecycle(lifecycle));
-        }
-        ForegroundSelectionResult::State(state, selected) => (*state, selected),
-    };
-    let Some(selected) = selected else {
-        persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
-        return Ok(ForegroundCompletion::State(Box::new(state)));
-    };
-    persist_foreground_state(&state_path, &state).map_err(CommandFailure::diagnostic)?;
-    match dispatch_foreground(
-        layout,
-        options,
-        lease,
-        &state_path,
-        state,
-        selected,
-        &health.branch,
-    )? {
-        ForegroundDispatchResult::State(state) => Ok(ForegroundCompletion::State(state)),
-        ForegroundDispatchResult::Lifecycle(lifecycle) => {
-            Ok(ForegroundCompletion::Lifecycle(lifecycle))
-        }
-    }
+    Err(CommandFailure::diagnostic(format!(
+        "foreground conductor requires recovery from {:?}",
+        state.phase()
+    ))
+    .into())
 }
 
 fn executor_receipt_failure_can_resume(
@@ -3301,6 +3381,10 @@ fn issue_is_open_for_autonomous_work(repo: &str, issue: u64) -> Result<bool, Com
             ))
         })?;
     Ok(!current.closed
+        && !current
+            .labels
+            .iter()
+            .any(|label| executor_bridge::held_label(label))
         && current
             .labels
             .iter()
@@ -3309,10 +3393,20 @@ fn issue_is_open_for_autonomous_work(repo: &str, issue: u64) -> Result<bool, Com
 
 #[derive(Debug, Clone)]
 struct ForegroundSelection {
+    roadmap: Option<executor_bridge::RoadmapDispatch>,
     issue: u64,
     title: String,
     body: String,
     serialization_reasons: Vec<String>,
+}
+
+impl ForegroundSelection {
+    fn branch(&self) -> String {
+        self.roadmap
+            .as_ref()
+            .map(|plan| plan.branch.clone())
+            .unwrap_or_else(|| format!("feat/autonomous-issue-{}", self.issue))
+    }
 }
 
 enum ForegroundCompletion {
@@ -3406,8 +3500,12 @@ fn scan_foreground(
     Ok((state, true))
 }
 
-fn review_foreground(layout: &RunLayout, state: ConductorState) -> Result<ConductorState, String> {
-    queue::review_safety_for_repo(&layout.repo, 1, None).map_err(command_error)?;
+fn review_foreground(
+    layout: &RunLayout,
+    state: ConductorState,
+    allowed: Option<&[u64]>,
+) -> Result<ConductorState, String> {
+    queue::review_safety_for_repo(&layout.repo, 1, allowed).map_err(command_error)?;
     record_accountability_event(
         layout,
         accountability_event(
@@ -3431,11 +3529,9 @@ fn select_foreground(
     options: &Options,
     lease: &resilience::ConductorLease,
     state: ConductorState,
+    selected: Option<&autospec_core::coordination::QueueIssueView>,
 ) -> Result<ForegroundSelectionResult, ForegroundFailure> {
-    let ready = queue::ready_plan_for(&layout.repo, 1)
-        .map_err(command_error)
-        .map_err(CommandFailure::diagnostic)?;
-    let Some(selected) = ready.batch.first() else {
+    let Some(selected) = selected else {
         let state = state
             .transition(ConductorEvent::Pause {
                 reason: NO_READY_ISSUE_PAUSE.to_string(),
@@ -3446,6 +3542,7 @@ fn select_foreground(
         return Ok(ForegroundSelectionResult::State(Box::new(state), None));
     };
     let selection = ForegroundSelection {
+        roadmap: None,
         issue: selected.issue.number,
         title: selected.issue.title.clone(),
         body: selected.issue.body.clone(),
@@ -3494,6 +3591,28 @@ fn select_foreground(
     ))
 }
 
+fn plan_roadmap_dispatch(
+    layout: &RunLayout,
+    options: &Options,
+    issue: u64,
+    base: &str,
+    lease: Option<&claim::ClaimLease>,
+) -> Result<Option<executor_bridge::RoadmapDispatch>, CommandFailure> {
+    let Some(issues) = roadmap::pinned(options, &layout.repo).map(|g|g.map(|g|g.issues))
+        .map_err(CommandFailure::diagnostic)?
+    else {
+        return Ok(None);
+    };
+    if !issues.contains(&issue) {
+        return Err(CommandFailure::diagnostic(
+            "selected issue outside authorized roadmap",
+        ));
+    }
+    executor_bridge::roadmap_dispatch(&layout.repo, issue, base, lease.map(|l| l.branch.as_str()))
+        .map(Some)
+        .map_err(CommandFailure::diagnostic)
+}
+
 fn dispatch_foreground(
     layout: &RunLayout,
     options: &Options,
@@ -3505,7 +3624,9 @@ fn dispatch_foreground(
 ) -> Result<ForegroundDispatchResult, ForegroundFailure> {
     let admission =
         resilience_admission_for_issue(layout, options, Some(selection.issue), Some(lease))?;
-    let branch = format!("feat/autonomous-issue-{}", selection.issue);
+    let mut selection = selection;
+    selection.roadmap = plan_roadmap_dispatch(layout, options, selection.issue, base_branch, None)?;
+    let branch = selection.branch();
     let worker_id = foreground_worker_id().map_err(CommandFailure::diagnostic)?;
     let claim_evidence =
         claim::lifecycle_claim_evidence(&layout.repo, selection.issue, &worker_id, &branch)?;
@@ -3582,7 +3703,7 @@ fn execute_foreground_dispatch(
         let lease = match recovered_lease.take() {
             Some(lease) => lease,
             None => {
-                let branch = format!("feat/autonomous-issue-{}", selection.issue);
+                let branch = selection.branch();
                 let worker_id = foreground_worker_id().map_err(CommandFailure::diagnostic)?;
                 record_accountability_event(
                     layout,
@@ -3699,6 +3820,7 @@ fn execute_foreground_dispatch(
             &lease.worker_id,
             &lease.branch,
             &lease.claim_id,
+            selection.roadmap.clone(),
         )
         .map_or_else(
             |error| ExecutorReceipt::failed(&executor_bridge::BridgeRunFailure::from(error)),
@@ -3803,6 +3925,7 @@ fn execute_foreground_dispatch(
         }
         persist_foreground_state(state_path, &state).map_err(CommandFailure::diagnostic)?;
         if scheduled {
+            scheduling::check_retry(layout, options, selection.issue)?;
             continue;
         }
         return Ok(ForegroundDispatchResult::State(Box::new(state)));
@@ -4119,6 +4242,7 @@ fn executor_result(args: &[String]) -> Result<(), CommandFailure> {
     let success = commit
         .as_deref()
         .map(|commit| claim::ExecutorSuccessBinding {
+            adopted_body_digest: None,
             claim_id: input
                 .claim_id
                 .as_deref()
@@ -4435,8 +4559,12 @@ impl ExecutorRequest {
         worker_id: &str,
         branch: &str,
         claim_id: &str,
+        roadmap: Option<executor_bridge::RoadmapDispatch>,
     ) -> Result<Self, String> {
-        let canonical_branch = format!("feat/autonomous-issue-{issue}");
+        let canonical_branch = roadmap
+            .as_ref()
+            .map(|plan| plan.branch.clone())
+            .unwrap_or_else(|| format!("feat/autonomous-issue-{issue}"));
         if branch != canonical_branch {
             return Err("selected executor branch is not canonical".to_string());
         }
@@ -4444,6 +4572,7 @@ impl ExecutorRequest {
         let generation = &sha256_hex(claim_id.as_bytes())[..16];
         Ok(Self {
             bridge: executor_bridge::ExecutorBridgeRequest {
+                roadmap,
                 repository: layout.repo.clone(),
                 repository_path: PathBuf::from(repo_dir),
                 issue,
@@ -4481,7 +4610,8 @@ impl ExecutorRequest {
                     Ok(receipt) => break receipt,
                     Err(error)
                         if error.kind == executor_bridge::BridgeFailureKind::Transient
-                            && attempts < 2 =>
+                            && attempts < 2
+                            && !scheduling::backpressure(&error.to_string()) =>
                     {
                         attempts += 1;
                         eprintln!(
@@ -4530,7 +4660,7 @@ impl ExecutorRequest {
             &self.bridge.repository,
             self.bridge.issue,
             &self.bridge.worker_id,
-            &format!("feat/autonomous-issue-{}", self.bridge.issue),
+            &self.bridge.branch(),
             &self.bridge.claim_id,
             &self.bridge.invocation_id,
         )
@@ -7605,7 +7735,7 @@ fn json_string_array(values: &[String]) -> String {
 
 fn print_help() {
     println!(
-        "autospec autonomous\n\nUSAGE:\n    autospec autonomous [start|resume|status|list|logs|watch|timeline|monitor|supervise|cleanup|stop|restart|run-foreground|main-health|project-board-config] [OPTIONS]\n    autospec autonomous start [--epic N] [OPTIONS]\n    autospec autonomous resume --epic N [OPTIONS]\n    autospec autonomous blast-radius --changed-files FILE [--fenced-surfaces YML] [--json]\n    autospec autonomous lifecycle decide --repo OWNER/REPO [LIFECYCLE OPTIONS]\n    autospec autonomous project-board-config --repo-dir DIR   emit validated project_board config as JSON\n\nCommon options:\n    --repo OWNER/REPO\n    --repo-dir DIR\n    --epic N             adopt only a verified managed accountability epic\n    --json\n    --dry-run\n    --max-cycles N\n    --budget-tokens N\n    --budget-issues N\n    --poll-interval-sec N\n    --graceful | --immediate\n\nStart launch modes:\n    default / --detach  detached and supervised; print the start summary and return\n    --follow            detached and supervised; stream the scoped conductor; Ctrl-C detaches only the follower\n    --foreground        caller-owned; run the conductor directly in the caller"
+        "autospec autonomous\n\nUSAGE:\n    autospec autonomous roadmap --help\n    autospec autonomous [start|resume|status|list|logs|watch|timeline|monitor|supervise|cleanup|stop|restart|run-foreground|main-health|project-board-config] [OPTIONS]\n    autospec autonomous roadmap --help\n    autospec autonomous start [--epic N] [OPTIONS]\n    autospec autonomous resume --epic N [OPTIONS]\n    autospec autonomous blast-radius --changed-files FILE [--fenced-surfaces YML] [--json]\n    autospec autonomous lifecycle decide --repo OWNER/REPO [LIFECYCLE OPTIONS]\n    autospec autonomous project-board-config --repo-dir DIR   emit validated project_board config as JSON\n\nCommon options:\n    --repo OWNER/REPO\n    --repo-dir DIR\n    --epic N             adopt only a verified managed accountability epic\n    --json\n    --dry-run\n    --max-cycles N\n    --budget-tokens N\n    --budget-issues N\n    --poll-interval-sec N\n    --graceful | --immediate\n\nStart launch modes:\n    default / --detach  detached and supervised; print the start summary and return\n    --follow            detached and supervised; stream the scoped conductor; Ctrl-C detaches only the follower\n    --foreground        caller-owned; run the conductor directly in the caller"
     );
 }
 
@@ -7987,6 +8117,7 @@ mod foreground_tests {
     fn executor_local_precondition_failure_remains_blocked() {
         let request = ExecutorRequest {
             bridge: executor_bridge::ExecutorBridgeRequest {
+                roadmap: None,
                 repository: "test/repo".to_string(),
                 repository_path: PathBuf::from("/definitely-not-an-autospec-repository"),
                 issue: 42,
@@ -8291,189 +8422,4 @@ mod foreground_tests {
 }
 
 #[cfg(test)]
-mod project_board_config_tests {
-    use super::*;
-    use autospec_core::autonomous::config::AutonomousConfig;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_PROJECT_FIXTURE: AtomicU64 = AtomicU64::new(1);
-
-    // format_project_board_config is a pure formatter over an already-parsed
-    // ProjectBoardConfig, so these tests exercise it directly against
-    // AutonomousConfig::parse output — the same path load_autonomous_config
-    // uses — rather than touching the filesystem or git.
-
-    fn board(source: &str) -> autospec_core::autonomous::config::ProjectBoardConfig {
-        AutonomousConfig::parse(source)
-            .expect("config should parse")
-            .project_board
-    }
-
-    // The default tail shared by every unconfigured field, in the same
-    // order format_project_board_config emits them. Defaults here MUST
-    // match the shell's own former hardcoded literals byte-for-byte —
-    // that equivalence is what keeps an absent-YAML-key run behaviorally
-    // unchanged.
-    const DEFAULT_TAIL: &str = "\"ttl\":300,\"label_map\":null,\"state_fields\":\"AutoSpec state,Delivery status\",\"state_options\":\"Blocked=Blocked,Done=Done,Implementation=Implementation|In progress,Ready=Ready,Review=Review|In review,Testing=Testing|Verify\",\"dep_fields\":\"Dependencies,Depends on\",\"dep_markers\":\"Blocked by,Depends on\",\"parallel\":2,\"limit\":500,\"spend_scope\":null";
-
-    #[test]
-    fn valid_config_emits_all_keys_with_url_and_allowlist_populated() {
-        let source = "project_board:\n  url: https://github.com/orgs/acme/projects/1\n  repo_allowlist: [\"acme/widgets\", \"acme/gadgets\"]\n";
-        let json = format_project_board_config(&board(source));
-        assert_eq!(
-            json,
-            format!(
-                "{{\"url\":\"https://github.com/orgs/acme/projects/1\",\"allowlist\":[\"acme/widgets\",\"acme/gadgets\"],\"control_issue\":null,{DEFAULT_TAIL},\"write_back\":true}}"
-            )
-        );
-    }
-
-    #[test]
-    fn managed_config_hydrates_the_url_from_the_durable_project_binding() {
-        let serial = NEXT_PROJECT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let repo_dir = std::env::temp_dir().join(format!(
-            "autospec-project-board-config-{}-{serial}",
-            std::process::id()
-        ));
-        let state_root = repo_dir.join(".autospec/state");
-        let policy = board(
-            "project_board:\n  mode: managed\n  product_key: autospec\n  owner: berlinguyinca\n  repository_seeds: [\"berlinguyinca/autospec\"]\n  repo_allowlist: [\"berlinguyinca/*\"]\n",
-        )
-        .managed_policy()
-        .unwrap()
-        .clone();
-        std::fs::create_dir_all(&state_root).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&state_root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let mut store = crate::commands::managed_project::ManagedProjectStore::open_product(
-            &state_root,
-            &policy.product_key,
-        )
-        .unwrap();
-        store
-            .record_project(
-                "berlinguyinca",
-                "PVT_7",
-                7,
-                "https://github.com/orgs/berlinguyinca/projects/7",
-                "Autospec",
-            )
-            .unwrap();
-        drop(store);
-
-        let mut managed = board(
-            "project_board:\n  mode: managed\n  product_key: autospec\n  owner: berlinguyinca\n  repository_seeds: [\"berlinguyinca/autospec\"]\n  repo_allowlist: [\"berlinguyinca/*\"]\n",
-        );
-        hydrate_managed_project_url(&mut managed, &repo_dir).unwrap();
-
-        assert_eq!(
-            managed.url.as_deref(),
-            Some("https://github.com/orgs/berlinguyinca/projects/7")
-        );
-        let _ = std::fs::remove_dir_all(repo_dir);
-    }
-
-    #[test]
-    fn control_issue_flows_through_alongside_a_configured_url_and_allowlist() {
-        // control_issue is independent of the url/repo_allowlist gate — it is
-        // emitted whenever set, whether or not a board url is configured
-        // (see the field's doc comment above format_project_board_config).
-        // This proves both can be set together without one suppressing the
-        // other's emission.
-        let source = "project_board:\n  url: https://github.com/orgs/acme/projects/1\n  repo_allowlist: [\"acme/widgets\"]\n  control_issue: acme/widgets#42\n";
-        let json = format_project_board_config(&board(source));
-        assert!(
-            json.contains("\"control_issue\":\"acme/widgets#42\""),
-            "expected control_issue to flow through in {json}"
-        );
-    }
-
-    #[test]
-    fn url_without_repo_allowlist_fails_to_parse_so_the_bridge_never_sees_a_url() {
-        // The security gate lives in project_board::parse itself: a
-        // configured url with an empty/absent repo_allowlist is a parse
-        // error, not a value the formatter could ever be asked to print.
-        // load_autonomous_config propagates that Err, so
-        // `autospec autonomous project-board-config` exits non-zero and
-        // prints nothing on stdout — it is structurally impossible for a
-        // url to reach format_project_board_config without a valid
-        // allowlist alongside it.
-        let source = "project_board:\n  url: https://github.com/orgs/acme/projects/1\n";
-        let result = AutonomousConfig::parse(source);
-        assert!(
-            result.is_err(),
-            "url without repo_allowlist must fail validation, got {result:?}"
-        );
-    }
-
-    #[test]
-    fn absent_project_board_block_yields_null_url_and_empty_allowlist() {
-        let json = format_project_board_config(&board("main_health:\n  branch: main\n"));
-        assert_eq!(
-            json,
-            format!("{{\"url\":null,\"allowlist\":[],\"control_issue\":null,{DEFAULT_TAIL},\"write_back\":false}}")
-        );
-    }
-
-    #[test]
-    fn absent_config_file_defaults_to_no_board_configured() {
-        // Mirrors load_autonomous_config's NotFound branch: a missing
-        // .autospec/autonomous.yml yields AutonomousConfig::default(),
-        // whose project_board has no url and an empty allowlist.
-        let json = format_project_board_config(&AutonomousConfig::default().project_board);
-        assert_eq!(
-            json,
-            format!("{{\"url\":null,\"allowlist\":[],\"control_issue\":null,{DEFAULT_TAIL},\"write_back\":false}}")
-        );
-    }
-
-    #[test]
-    fn config_with_only_some_keys_set_still_emits_defaults_for_the_rest() {
-        // control_issue and write_back are set but url/repo_allowlist are
-        // not present at all — a legal, non-board-ingesting configuration.
-        // max_parallel_repos is explicitly overridden to prove it flows
-        // through as "parallel" rather than the default.
-        let source =
-            "project_board:\n  control_issue: 7\n  write_back: false\n  max_parallel_repos: 9\n";
-        let json = format_project_board_config(&board(source));
-        assert_eq!(
-            json,
-            "{\"url\":null,\"allowlist\":[],\"control_issue\":\"7\",\"ttl\":300,\"label_map\":null,\"state_fields\":\"AutoSpec state,Delivery status\",\"state_options\":\"Blocked=Blocked,Done=Done,Implementation=Implementation|In progress,Ready=Ready,Review=Review|In review,Testing=Testing|Verify\",\"dep_fields\":\"Dependencies,Depends on\",\"dep_markers\":\"Blocked by,Depends on\",\"parallel\":9,\"limit\":500,\"spend_scope\":null,\"write_back\":false"
-                .to_string()
-                + "}"
-        );
-    }
-
-    #[test]
-    fn operator_overrides_for_new_fields_flow_through_as_real_values() {
-        let source = "project_board:\n  ttl: 60\n  label_map: bug=defect\n  state_field_candidates: [\"Status\"]\n  state_option_candidates:\n    Done: [\"Complete\"]\n  dep_field_candidates: [\"Blocks\"]\n  dep_markers: [\"Waiting on\"]\n  item_limit: 1000\n  spend_scope: fleet-1\n";
-        let json = format_project_board_config(&board(source));
-        assert_eq!(
-            json,
-            "{\"url\":null,\"allowlist\":[],\"control_issue\":null,\"ttl\":60,\"label_map\":\"bug=defect\",\"state_fields\":\"Status\",\"state_options\":\"Done=Complete\",\"dep_fields\":\"Blocks\",\"dep_markers\":\"Waiting on\",\"parallel\":2,\"limit\":1000,\"spend_scope\":\"fleet-1\",\"write_back\":false}"
-        );
-    }
-
-    #[test]
-    fn explicit_write_back_true_flows_through() {
-        let source = "project_board:\n  url: https://github.com/orgs/acme/projects/1\n  repo_allowlist: [\"acme/widgets\"]\n  write_back: true\n";
-        let json = format_project_board_config(&board(source));
-        assert!(
-            json.ends_with("\"write_back\":true}"),
-            "expected write_back:true in {json}"
-        );
-    }
-
-    #[test]
-    fn explicit_write_back_false_flows_through_even_with_a_configured_board() {
-        let source = "project_board:\n  url: https://github.com/orgs/acme/projects/1\n  repo_allowlist: [\"acme/widgets\"]\n  write_back: false\n";
-        let json = format_project_board_config(&board(source));
-        assert!(
-            json.ends_with("\"write_back\":false}"),
-            "expected write_back:false in {json}"
-        );
-    }
-}
+mod project_board_config_tests;

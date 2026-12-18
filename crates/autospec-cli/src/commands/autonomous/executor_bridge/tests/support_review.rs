@@ -9,7 +9,7 @@ pub(super) fn valid_review_json(commit: &str) -> String {
     )
 }
 
-pub(super) fn write_valid_schema5_review_receipt(
+pub(in super::super) fn write_valid_schema5_review_receipt(
     state_path: &Path,
     state: &bridge::PersistedInvocation,
     root: &Path,

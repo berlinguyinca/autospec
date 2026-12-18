@@ -205,6 +205,7 @@ exit 64
     std::env::set_var("GH_TERMINAL_LABEL_MODE", label_mode);
     std::env::set_var("GH_TERMINAL_LABEL_ARGUMENTS", &arguments);
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,
@@ -377,6 +378,7 @@ fn autonomous_executor_bridge_publishes_complete_receipt_before_marker_recovery(
     std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     std::env::set_var("AUTOSPEC_CLAIM_GIT_REMOTE", fixture.root.join("remote.git"));
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,
@@ -426,6 +428,7 @@ fn autonomous_executor_bridge_tampered_implementation_marker_remains_fail_closed
     )
     .expect("tamper zero-effect recovery marker");
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,

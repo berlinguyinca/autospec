@@ -28,6 +28,7 @@ fn selected_issue_serialization_reasons_reach_the_executor_request() {
         "worker-42",
         "feat/autonomous-issue-42",
         "claim-42",
+        None,
     )
     .expect("selected executor request");
 

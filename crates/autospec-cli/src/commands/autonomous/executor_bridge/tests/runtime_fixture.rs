@@ -369,6 +369,7 @@ fn autonomous_executor_bridge_persists_nonterminal_recovery_atomically() {
         provision_issue_worktree(&fixture.repo, &scope, 9, &base).expect("provision worktree");
     let state_path = fixture.root.join("state/invocation.json");
     let invocation = PersistedInvocation {
+        adopted_body_digest: None,
         schema: bridge::INVOCATION_SCHEMA,
         identity: BridgeIdentity {
             repository: "owner/recovery".into(),

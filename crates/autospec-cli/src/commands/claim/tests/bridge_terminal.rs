@@ -264,6 +264,7 @@ fn executor_result_takeover_after_renewal_is_inert_for_successor_authority() {
             &autospec_core::coordination::ConductorOutcome::Succeeded,
             Some(17),
             Some(claim::ExecutorSuccessBinding {
+                adopted_body_digest: None,
                 claim_id: "claim-old",
                 commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 premerge_receipt:

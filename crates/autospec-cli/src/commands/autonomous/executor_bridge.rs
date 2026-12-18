@@ -116,6 +116,10 @@ use test_coordination::{
     lock_test_fork_lifecycle, test_fork_lifecycle_is_available, TestForkLifecycleGuard,
 };
 
+mod roadmap_recovery;
+pub(crate) use roadmap_recovery::{
+    held_label, recoverable_draft, roadmap_dispatch, roadmap_recovery_inventory, RoadmapDispatch,
+};
 mod review_evidence;
 use review_evidence::*;
 #[cfg(any(target_os = "macos", target_os = "freebsd", windows))]
@@ -123,7 +127,9 @@ mod process_owner;
 mod review_provider;
 use review_provider::*;
 mod review_receipt;
+mod roadmap_review;
 use review_receipt::*;
+pub(crate) use roadmap_review::roadmap_review_preflight;
 mod structured_review;
 pub(crate) use structured_review::*;
 
@@ -754,6 +760,7 @@ fn nonempty_text(object: &JsonObject, field: &str) -> Result<String, String> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ExecutorBridgeRequest {
+    pub(crate) roadmap: Option<RoadmapDispatch>,
     pub(crate) repository: String,
     pub(crate) repository_path: PathBuf,
     pub(crate) issue: u64,
@@ -1205,7 +1212,7 @@ fn run_executor_bridge_with_codex_probe_observed(
     let environment = std::env::vars_os()
         .filter_map(|(key, value)| key.into_string().ok().map(|key| (key, value)))
         .collect::<BTreeMap<_, _>>();
-    let canonical_branch = format!("feat/autonomous-issue-{}", request.issue);
+    let canonical_branch = request.branch();
     let recovered = load_invocation_for_request(request, &repository_path, &canonical_branch)?;
     let mut repaired_zero_effect_completion = false;
     if let Some(recovered) = recovered.as_ref() {
@@ -1306,12 +1313,14 @@ fn run_executor_bridge_with_codex_probe_observed(
             },
         )
         .map_err(bridge_provision_failure)?;
-        let worktree = provision_issue_worktree_for_claim(
+        let adoption = request.adoption(&base)?;
+        let worktree = provision_selected_worktree(
             &repository_path,
             &request.repository,
             request.issue,
             &base,
             Some((&request.claim_id, &request.invocation_id)),
+            adoption.as_ref(),
         )
         .map_err(bridge_provision_failure)?;
         if worktree.branch != canonical_branch {
@@ -1345,8 +1354,9 @@ fn run_executor_bridge_with_codex_probe_observed(
             supervisor: None,
             process: None,
             progress_at: unix_now()?,
-            pr: None,
-            head_oid: None,
+            pr: adoption.as_ref().map(|pr| pr.number),
+            head_oid: adoption.as_ref().map(|pr| pr.head_ref_oid.clone()),
+            adopted_body_digest: adoption.as_ref().map(|pr| sha256_hex(pr.body.as_bytes())),
             closeout_path: None,
             closeout_digest: None,
             remote_snapshot_digest: None,
@@ -1359,6 +1369,7 @@ fn run_executor_bridge_with_codex_probe_observed(
         };
         (state, runtime)
     };
+    roadmap_review::mode(&request.state_path, &state)?;
     let mut codex_probe = Some(codex_probe);
     let mut resolved_harness = None;
     if !request.state_path.exists() {
@@ -1403,6 +1414,12 @@ fn run_executor_bridge_with_codex_probe_observed(
         finalize_merged_executor(&request.state_path, &mut state, runtime.take())?;
         return publish_complete_receipt(request, &state, &terminal_path);
     }
+    if state.adopted_body_digest.is_some() && request.roadmap.is_none() {
+        return Err("roadmap authorization missing for adopted PR"
+            .to_string()
+            .into());
+    }
+    roadmap_recovery::check_live(&state)?;
     if state.phase == BridgePhase::Pending && state.remote_snapshot_digest.is_none() {
         RemoteMutationSnapshot::capture_and_persist_for_run(
             &request.state_path,
@@ -1424,11 +1441,12 @@ fn run_executor_bridge_with_codex_probe_observed(
     if launch_phase || state.phase == BridgePhase::ImplementationComplete {
         prepare_private_closeout_sink(&state.identity.worktree, &closeout_path)?;
     }
-    let assembly = build_implementer_prompt_assembly(
+    let assembly = build_worker_prompt_assembly(
         &state.identity,
         &request.issue_title,
         &request.issue_body,
         &closeout_path,
+        state.adopted_body_digest.is_some(),
     )?;
     append_executor_event(
         &request.event_log,
@@ -1542,7 +1560,11 @@ fn run_executor_bridge_with_codex_probe_observed(
             SupervisionOutcome::TransientFailure(error) => return Err(error),
         }
     }
-    if state.phase == BridgePhase::ImplementationComplete {
+    if state.phase == BridgePhase::ImplementationComplete && state.adopted_body_digest.is_some() {
+        reharden_completed_closeout(&state.identity.worktree, &closeout_path)?;
+        validate_closeout_report(&state.identity.worktree, &closeout_path)?;
+        roadmap_recovery::check_live(&state)?;
+    } else if state.phase == BridgePhase::ImplementationComplete {
         reharden_completed_closeout(&state.identity.worktree, &closeout_path)?;
         let scope_root = state
             .identity
@@ -1626,6 +1648,14 @@ fn run_executor_bridge_with_codex_probe_observed(
         }
         Err(error) => return Err(error.into()),
     };
+    if state.adopted_body_digest.is_some() && state.phase == BridgePhase::ImplementationProven {
+        roadmap_recovery::bind_verified_adoption(
+            &request.state_path,
+            &mut state,
+            &proof,
+            &request.issue_body,
+        )?;
+    }
     if let Some(parent) = continuation_parent(&state.identity.repository, state.identity.issue)? {
         let child = state.identity.issue;
         bind_continuation_part(&request.state_path, &mut state, (parent, child))?;
@@ -1650,6 +1680,9 @@ fn run_executor_bridge_with_codex_probe_observed(
             | BridgePhase::DraftCreating
             | BridgePhase::DraftCleanupPending
     ) {
+        if state.adopted_body_digest.is_some() {
+            return Err("adopted PR cannot enter draft creation".to_string().into());
+        }
         push_and_create_draft(
             &request.state_path,
             &mut state,
@@ -1683,6 +1716,18 @@ fn run_executor_bridge_with_codex_probe_observed(
         Err(error) => return Err(error),
     };
     observe_verified(review_pull_request, observe)?;
+    if roadmap_review::mode(&request.state_path, &state)? == Some(roadmap_review::Mode::Supervised)
+    {
+        return finalize_bridge_failure_with_exhaustion(
+            request,
+            &mut state,
+            runtime.take(),
+            &remote,
+            &format!("supervised roadmap PR #{review_pull_request} awaits maintainer merge"),
+            true,
+        );
+    }
+    roadmap_recovery::check_live(&state)?;
     if state.phase == BridgePhase::ReviewPassed {
         originate_and_accept_executor_result(
             &request.state_path,
@@ -1873,7 +1918,7 @@ pub(crate) fn pending_bridge_receipt(
         repository: request.repository.clone(),
         issue: request.issue,
         worker_id: request.worker_id.clone(),
-        branch: format!("feat/autonomous-issue-{}", request.issue),
+        branch: request.branch(),
         claim_id: request.claim_id.clone(),
         invocation_id: request.invocation_id.clone(),
         status: BridgeRunStatus::Pending,
@@ -1887,7 +1932,7 @@ fn validate_bridge_request_receipt(
     if receipt.repository != request.repository
         || receipt.issue != request.issue
         || receipt.worker_id != request.worker_id
-        || receipt.branch != format!("feat/autonomous-issue-{}", request.issue)
+        || receipt.branch != request.branch()
         || receipt.claim_id != request.claim_id
         || receipt.invocation_id != request.invocation_id
     {
@@ -2030,6 +2075,9 @@ fn ensure_premerge_and_review(
         }) {
             Ok(evidence) => evidence,
             Err(error) => {
+                if state.adopted_body_digest.is_some() {
+                    return Err(error);
+                }
                 let Some(observation) = error.premerge_command_failure().cloned() else {
                     return Err(error);
                 };
@@ -2144,17 +2192,13 @@ fn ensure_premerge_and_review(
         recover_existing_review_receipt(&request.state_path, state)?;
     }
     if state.phase == BridgePhase::CiPassed {
-        let reviewer = resolve_independent_reviewer(
-            request,
-            state,
-            environment,
-            &request.state_path.with_extension("review-artifacts"),
-        )?;
+        let artifacts = roadmap_review::artifacts(&request.state_path, state)?;
+        let reviewer = resolve_independent_reviewer(request, state, environment, &artifacts)?;
         run_strict_independent_reviewer(
             &request.state_path,
             state,
             &reviewer,
-            &request.state_path.with_extension("review-artifacts"),
+            &artifacts,
             Duration::from_secs(300),
             remote,
         )?;
@@ -9151,6 +9195,7 @@ pub(crate) fn originate_and_accept_executor_result(
         return Ok(evidence);
     }
     let success = ExecutorSuccessBinding {
+        adopted_body_digest: state.adopted_body_digest.as_deref(),
         claim_id: &state.identity.claim_id,
         commit: head_oid,
         premerge_receipt,
@@ -9489,6 +9534,7 @@ struct ProcessBirth {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PersistedInvocation {
+    pub(crate) adopted_body_digest: Option<String>,
     pub(crate) schema: u32,
     pub(crate) identity: BridgeIdentity,
     pub(crate) harness: HarnessKind,
@@ -9570,6 +9616,7 @@ fn invocation_to_value(invocation: &PersistedInvocation) -> serde_json::Value {
         .map(process_identity_value);
     serde_json::json!({
         "schema": invocation.schema,
+        "adopted_body_digest": invocation.adopted_body_digest,
         "identity": {
             "repository": identity.repository,
             "repository_path": identity.repository_path,
@@ -9605,6 +9652,9 @@ fn invocation_to_value(invocation: &PersistedInvocation) -> serde_json::Value {
 
 fn invocation_from_value(mut value: serde_json::Value) -> Result<PersistedInvocation, String> {
     if let Some(object) = value.as_object_mut() {
+        object
+            .entry("adopted_body_digest")
+            .or_insert(serde_json::Value::Null);
         object.entry("umbrella").or_insert(serde_json::Value::Null);
         object
             .entry("current_child")
@@ -9620,6 +9670,7 @@ fn invocation_from_value(mut value: serde_json::Value) -> Result<PersistedInvoca
         value,
         &[
             "schema",
+            "adopted_body_digest",
             "identity",
             "harness",
             "phase",
@@ -9686,7 +9737,19 @@ fn invocation_from_value(mut value: serde_json::Value) -> Result<PersistedInvoca
     {
         return Err("executor continuation part binding is invalid".to_string());
     }
+    let adopted_body_digest = optional_text(&object, "adopted_body_digest")?;
+    if let Some(digest) = &adopted_body_digest {
+        if !canonical_sha256(digest)
+            || optional_number(&object, "pr")?.is_none_or(|pr| pr == 0)
+            || !optional_text(&object, "head_oid")?
+                .as_deref()
+                .is_some_and(canonical_git_oid)
+        {
+            return Err("invalid adopted PR binding".to_string());
+        }
+    }
     Ok(PersistedInvocation {
+        adopted_body_digest,
         schema,
         identity: BridgeIdentity {
             repository: text(&identity, "repository")?,
@@ -9799,6 +9862,16 @@ pub(crate) fn build_implementer_prompt_assembly(
     issue_body: &str,
     closeout_path: &Path,
 ) -> Result<PromptAssembly, String> {
+    build_worker_prompt_assembly(identity, issue_title, issue_body, closeout_path, false)
+}
+
+fn build_worker_prompt_assembly(
+    identity: &BridgeIdentity,
+    issue_title: &str,
+    issue_body: &str,
+    closeout_path: &Path,
+    verify_only: bool,
+) -> Result<PromptAssembly, String> {
     if !identity.worktree.is_absolute()
         || !closeout_path.is_absolute()
         || !closeout_path.starts_with(&identity.worktree)
@@ -9809,7 +9882,8 @@ pub(crate) fn build_implementer_prompt_assembly(
         .with_block(
             prompt_blocks::PromptBlock::Identity,
             format!(
-                "You are the local-only implementation worker for {} issue #{}.",
+                "You are the local-only {} worker for {} issue #{}.",
+                if verify_only { "verification" } else { "implementation" },
                 identity.repository, identity.issue
             ),
         )
@@ -9842,7 +9916,11 @@ pub(crate) fn build_implementer_prompt_assembly(
         )
         .with_block(
             prompt_blocks::PromptBlock::Implementation,
-            build_implementation_block(identity, issue_body)?,
+            if verify_only {
+                "Verify the existing pull request at HEAD against the issue. Run its required local tests. Do not implement, edit, commit, or repair any code. Write only the private Closeout report. Include both criteria arrays with exact criterion text in issue order and report any unmet requirements.".to_string()
+            } else {
+                build_implementation_block(identity, issue_body)?
+            },
         )
         .with_block(
             prompt_blocks::PromptBlock::Closeout,
@@ -11267,6 +11345,9 @@ pub(crate) fn prove_implementation(
         &state.identity.worktree,
         &["rev-parse", "--verify", "HEAD^{commit}"],
     )?;
+    if state.adopted_body_digest.is_some() && state.head_oid.as_ref() != Some(&head) {
+        return Err("verification changed the adopted PR head".into());
+    }
     if head == state.identity.base_oid {
         return Err(
             "executor implementation HEAD is unchanged from the validated base".to_string(),
@@ -12693,6 +12774,7 @@ where
                 "executor issue branch push lost exact claim ownership",
             ));
         }
+        roadmap_review::before_publish(state_path, state)?;
         let refspec = format!("{}:{issue_ref}", proof.head_oid);
         let output = Command::new("git")
             .args(["push", "--porcelain", "origin", &refspec])
@@ -12811,6 +12893,7 @@ where
         state.progress_at = unix_now()?;
         write_invocation_atomic(state_path, state)?;
         validate_patch_size_admission(state_path, state).map_err(BridgeRunFailure::invariant)?;
+        roadmap_review::before_publish(state_path, state)?;
         let creation = create_draft_pull_request(
             state_path,
             state,
@@ -12982,6 +13065,7 @@ where
                 "executor repaired draft push lost exact claim ownership",
             ));
         }
+        roadmap_review::before_publish(state_path, state)?;
         let refspec = format!("{}:{issue_ref}", proof.head_oid);
         let output = Command::new("git")
             .args(["push", "--porcelain", "origin", &refspec])
@@ -13019,6 +13103,7 @@ where
                 "executor repaired draft update lost exact claim ownership",
             ));
         }
+        roadmap_review::before_publish(state_path, state)?;
         edit_draft_pull_request(state_path, state, failure.pull_request, &body, adapter)?;
         remote = observe(state)?;
     }
@@ -13212,6 +13297,7 @@ where
                 "executor ready transition lost exact claim ownership",
             ));
         }
+        roadmap_review::before_publish(state_path, state)?;
         let output = Command::new(&adapter.gh)
             .args([
                 "pr",
@@ -13240,148 +13326,8 @@ where
     Ok(admission)
 }
 
-fn fetch_required_checks(
-    state: &PersistedInvocation,
-    adapter: &DraftPrAdapter,
-) -> Result<String, BridgeRunFailure> {
-    let pull_request = state
-        .pr
-        .ok_or_else(|| "executor CI fetch requires a pull request".to_string())?;
-    let output = Command::new(&adapter.gh)
-        .args([
-            "pr",
-            "view",
-            &pull_request.to_string(),
-            "--repo",
-            &state.identity.repository,
-            "--json",
-            "headRefOid,statusCheckRollup",
-        ])
-        .envs(&adapter.environment)
-        .output()
-        .map_err(|error| {
-            BridgeRunFailure::transient(format!("fetch executor exact-head checks: {error}"))
-        })?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(BridgeRunFailure::transient(format!(
-            "fetch executor exact-head checks returned no evidence: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-        BridgeRunFailure::invariant(format!("parse executor exact-head checks: {error}"))
-    })?;
-    let object = strict_object(
-        value,
-        &["headRefOid", "statusCheckRollup"],
-        "executor exact-head checks",
-    )?;
-    let expected_head = state
-        .head_oid
-        .as_deref()
-        .ok_or_else(|| "executor exact-head checks require a stable head".to_string())?;
-    if text(&object, "headRefOid")? != expected_head {
-        return Err("executor CI evidence is for a stale pull-request head"
-            .to_string()
-            .into());
-    }
-    let rollup = object
-        .get("statusCheckRollup")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "executor exact-head statusCheckRollup is not an array".to_string())?;
-    let checks = rollup
-        .iter()
-        .enumerate()
-        .map(|(index, check)| {
-            let check = check
-                .as_object()
-                .ok_or_else(|| format!("executor exact-head check[{index}] is not an object"))?;
-            let name = check
-                .get("name")
-                .or_else(|| check.get("context"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .ok_or_else(|| format!("executor exact-head check[{index}] has no name"))?;
-            let state = if let Some(state) = check.get("state").and_then(serde_json::Value::as_str)
-            {
-                state.to_ascii_uppercase()
-            } else {
-                let status = check
-                    .get("status")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        format!("executor exact-head check[{index}] has no status or state")
-                    })?
-                    .to_ascii_uppercase();
-                if status == "COMPLETED" {
-                    check
-                        .get("conclusion")
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| {
-                            format!("executor exact-head check[{index}] has no conclusion")
-                        })?
-                        .replace('-', "_")
-                        .to_ascii_uppercase()
-                } else {
-                    status
-                }
-            };
-            Ok(serde_json::json!({"name": name, "state": state}))
-        })
-        .collect::<Result<Vec<_>, String>>()
-        .map_err(BridgeRunFailure::invariant)?;
-    serde_json::to_string(&checks).map_err(|error| {
-        BridgeRunFailure::invariant(format!("serialize executor exact-head checks: {error}"))
-    })
-}
-
-fn list_bridge_comments(
-    state: &PersistedInvocation,
-    adapter: &DraftPrAdapter,
-) -> Result<Vec<RemoteComment>, BridgeRunFailure> {
-    let endpoint = format!(
-        "repos/{}/issues/{}/comments",
-        state.identity.repository, state.identity.issue
-    );
-    let output = Command::new(&adapter.gh)
-        .args(["api", &endpoint, "--paginate", "--slurp"])
-        .envs(&adapter.environment)
-        .output()
-        .map_err(|error| {
-            BridgeRunFailure::transient(format!("list executor issue comments: {error}"))
-        })?;
-    if !output.status.success() {
-        return Err(BridgeRunFailure::transient(format!(
-            "list executor issue comments failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    crate::commands::claim::parse_paginated_comments_json(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|error| {
-            BridgeRunFailure::invariant(format!("parse executor issue comments: {error}"))
-        })
-}
-
-fn configured_advisory_checks(adapter: &DraftPrAdapter) -> Result<BTreeSet<String>, String> {
-    let value = adapter
-        .environment
-        .get(&OsString::from("AUTOSPEC_PR_ADVISORY_CHECKS"))
-        .cloned()
-        .or_else(|| std::env::var_os("AUTOSPEC_PR_ADVISORY_CHECKS"))
-        .or_else(|| {
-            adapter
-                .environment
-                .get(&OsString::from("AUTOSPEC_MAIN_HEALTH_IGNORE_CHECKS"))
-                .cloned()
-        })
-        .or_else(|| std::env::var_os("AUTOSPEC_MAIN_HEALTH_IGNORE_CHECKS"))
-        .unwrap_or_else(|| OsString::from("^$"));
-    let pattern = value
-        .into_string()
-        .map_err(|_| "executor advisory-check regex is not UTF-8".to_string())?;
-    advisory_check_matches(&pattern, "")?;
-    Ok(BTreeSet::from([pattern]))
-}
+mod forge_checks;
+use forge_checks::*;
 
 pub(crate) fn poll_exact_required_ci(
     state_path: &Path,
@@ -13867,6 +13813,34 @@ pub(crate) fn admin_squash_merge_exact(
     })
 }
 
+fn merge_command(
+    adapter: &DraftPrAdapter,
+    state: &PersistedInvocation,
+    pr: u64,
+    head: &str,
+    mode: roadmap_review::Mode,
+) -> Command {
+    let mut command = if mode == roadmap_review::Mode::Legacy {
+        Command::new(&adapter.gh)
+    } else {
+        crate::commands::review_quorum::gate::gh_cmd(&roadmap_review::gh(adapter))
+    };
+    command.args([
+        "pr",
+        "merge",
+        &pr.to_string(),
+        "--repo",
+        &state.identity.repository,
+    ]);
+    if mode == roadmap_review::Mode::Legacy {
+        command.arg("--admin");
+    }
+    command
+        .args(["--squash", "--match-head-commit", head, "--delete-branch"])
+        .envs(&adapter.environment);
+    command
+}
+
 fn admin_squash_merge_exact_with_refresh<Refresh>(
     state_path: &Path,
     state: &mut PersistedInvocation,
@@ -13876,6 +13850,7 @@ fn admin_squash_merge_exact_with_refresh<Refresh>(
 where
     Refresh: FnMut() -> Result<BridgeClaimOwnership, BridgeRunFailure>,
 {
+    let _permit = super::scheduling::merge_permit()?;
     let snapshot = state.clone();
     admin_squash_merge_exact_with_refresh_and_admission(state_path, state, adapter, refresh, || {
         revalidate_merge_admission(state_path, &snapshot, adapter)
@@ -13926,6 +13901,7 @@ where
         }
     }
     parse_observed_open(&before, pull_request, &head_oid, &base)?;
+    roadmap_recovery::check_live(state)?;
     admit()?;
     let refs = remote_head_refs_typed(&state.identity.repository_path)?;
     if refs.get(&format!("refs/heads/{base}")) != Some(&state.identity.base_oid)
@@ -13947,50 +13923,17 @@ where
             "executor merge lost exact claim ownership",
         ));
     }
-    // T16: the review-quorum gate (fail closed) runs against the exact head this merge pins.
-    crate::commands::review_quorum::gate::executor_gate(
-        &state.identity.repository_path,
-        &state.identity.repository,
-        pull_request,
-        &head_oid,
-        adapter.quorum_operator_config.as_deref(),
-        crate::commands::review_quorum::gate::Gh {
-            program: Some(adapter.gh.clone()),
-            env: adapter
-                .environment
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        },
-    )
-    .map_err(|why| match why {
-        crate::commands::review_quorum::gate::GateError::Unavailable(why) => {
-            BridgeRunFailure::transient(format!("review quorum could not be checked: {why}"))
-        }
-        // a policy refusal is not retried: it needs an operator (config, report or review)
-        crate::commands::review_quorum::gate::GateError::Refused(why) => {
-            BridgeRunFailure::invariant(format!("review quorum refused the merge: {why}"))
-        }
-    })?;
-    let output = Command::new(&adapter.gh)
-        .args([
-            "pr",
-            "merge",
-            &pull_request.to_string(),
-            "--repo",
-            &state.identity.repository,
-            "--admin",
-            "--squash",
-            "--match-head-commit",
-            &head_oid,
-            "--delete-branch",
-        ])
-        .envs(&adapter.environment)
+    let mode =
+        roadmap_review::authorize_merge(state_path, state, adapter, pull_request, &head_oid)?;
+    if mode != roadmap_review::Mode::Legacy && refresh()? == BridgeClaimOwnership::Lost {
+        return Err(BridgeRunFailure::ownership_lost(
+            "roadmap merge lost ownership after review checks",
+        ));
+    }
+    let output = merge_command(adapter, state, pull_request, &head_oid, mode)
         .output()
         .map_err(|error| {
-            BridgeRunFailure::transient(format!(
-                "admin squash merge executor pull request: {error}"
-            ))
+            BridgeRunFailure::transient(format!("squash merge executor pull request: {error}"))
         })?;
     let after = observe_pull_request(state, adapter)?;
     observed_pull_request_body_matches(&after, state)?;
@@ -14040,6 +13983,7 @@ where
             "executor branch update lost exact claim ownership",
         ));
     }
+    roadmap_review::before_publish(state_path, state)?;
     let output = Command::new("git")
         .args([
             "push",
@@ -14259,6 +14203,17 @@ where
         &state.identity.worktree,
         &["rev-parse", "--verify", "HEAD^{commit}"],
     )?;
+    if state.adopted_body_digest.is_some() {
+        roadmap_recovery::check_live(state)?;
+        validate_patch_size_admission(state_path, state)?;
+        if observed_base == state.identity.base_oid {
+            if state.head_oid.as_ref() != Some(&head) {
+                return Err("adopted PR local head drifted".to_string().into());
+            }
+            return Ok(false);
+        }
+        roadmap_recovery::authorize_refresh(state, &observed_base)?;
+    }
     if observed_base == state.identity.base_oid {
         if state.head_oid.as_deref() != Some(head.as_str()) {
             return Err("executor base reconciliation found an unbound local HEAD"
@@ -14302,6 +14257,10 @@ where
         &intent,
     )?;
     fail_base_drift_after_merge()?;
+    if state.adopted_body_digest.is_some() {
+        roadmap_recovery::check_live(state)?;
+        roadmap_recovery::authorize_refresh(state, &observed_base)?;
+    }
     state.identity.base_oid = observed_base;
     state.head_oid = Some(updated_head);
     state.phase = BridgePhase::DraftCreated;
@@ -15424,7 +15383,10 @@ where
     if disposition == BridgeClaimDisposition::Retryable {
         prepare_available_worktree_transfer(state_path, state, None)?;
     }
-    if disposition == BridgeClaimDisposition::Retryable && state.pr.is_some() {
+    if disposition == BridgeClaimDisposition::Retryable
+        && state.pr.is_some()
+        && state.adopted_body_digest.is_none()
+    {
         close_retryable_pull_request_with_refresh(
             state_path,
             state,
@@ -15863,6 +15825,7 @@ fn run_strict_independent_reviewer_with_refresh<Refresh>(
 where
     Refresh: FnMut() -> Result<BridgeClaimOwnership, BridgeRunFailure>,
 {
+    let _permit = super::scheduling::review_permit()?;
     let plan = &reviewer.plan;
     if state.phase != BridgePhase::CiPassed || plan.commands.len() != 1 {
         return Err(
@@ -15882,6 +15845,7 @@ where
     let protected =
         MutationSnapshot::capture(&state.identity.repository_path, &state.identity.branch)?;
     let remote_before = ReviewerAuthoritySnapshot::capture(state, remote)?;
+    let target = roadmap_review::review_target(state_path, state, remote)?;
     let head_before = git_stdout(
         &state.identity.worktree,
         &["rev-parse", "--verify", "HEAD^{commit}"],
@@ -15891,6 +15855,7 @@ where
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
     let reviewer_plan = independent_reviewer_plan(state, plan)?;
+    roadmap_review::reserve_launch(state_path, state, "review")?;
     let observations = execute_direct_plan(
         &state.identity.worktree,
         &reviewer_plan,
@@ -15937,6 +15902,7 @@ where
             "executor independent review lost claim after verdict",
         ));
     }
+    roadmap_review::attest_observed(state_path, state, target, &reviewer.policy, &verdict)?;
     state.phase = BridgePhase::ReviewPassed;
     state.progress_at = unix_now()?;
     write_invocation_atomic(state_path, state).map_err(BridgeRunFailure::invariant)
@@ -17208,15 +17174,21 @@ fn canonical_pull_request_body(
         (Some(umbrella), Some(child)) if umbrella != child => Ok(format!(
             "Part of #{umbrella}\n\n{keyword} #{child}\n\n{closeout}"
         )),
-        (None, None) => Ok(format!(
-            "{keyword} #{}\n\n{closeout}",
-            state.identity.issue
-        )),
+        (None, None) => Ok(format!("{keyword} #{}\n\n{closeout}", state.identity.issue)),
         _ => Err("executor continuation part binding is invalid".to_string()),
     }
 }
 
 fn pull_request_body_matches_state(body: &str, state: &PersistedInvocation) -> bool {
+    if let Some(digest) = &state.adopted_body_digest {
+        return state.closes_authorized
+            && state
+                .closeout_digest
+                .as_deref()
+                .is_some_and(canonical_sha256)
+            && autospec_core::claim::closes_issue(body, state.identity.issue)
+            && digest == &sha256_hex(body.as_bytes());
+    }
     let Some(closeout) = body
         .find("## Closeout report")
         .map(|offset| &body[offset..])
@@ -20550,6 +20522,8 @@ fn launch_and_supervise(
     let mut subreaper = ScopedChildSubreaper::enable()?;
     let sinks = output_sink_paths_for_state(state_path, state)?;
     #[cfg(unix)]
+    roadmap_review::reserve_launch(state_path, state, "implementation")?;
+    #[cfg(unix)]
     let child = match spawn_blocked_harness(harness, &sinks, None) {
         Ok(child) => child,
         Err(failure) => {
@@ -22459,10 +22433,31 @@ fn provision_issue_worktree_for_claim(
     base: &ResolvedBase,
     generation: Option<(&str, &str)>,
 ) -> Result<IssueWorktree, String> {
+    provision_selected_worktree(repo, repository_scope, issue, base, generation, None)
+}
+
+fn provision_selected_worktree(
+    repo: &Path,
+    repository_scope: &str,
+    issue: u64,
+    base: &ResolvedBase,
+    generation: Option<(&str, &str)>,
+    adoption: Option<&OpenPullRequest>,
+) -> Result<IssueWorktree, String> {
     let canonical_repo =
         fs::canonicalize(repo).map_err(|error| format!("canonicalize repository: {error}"))?;
     let scope = safe_scope(repository_scope)?;
-    let branch = format!("feat/autonomous-issue-{issue}");
+    let original;
+    let (branch, start_oid, base) = if let Some(pr) = adoption {
+        original = roadmap_recovery::fetch_adoption(repo, base, pr)?;
+        (pr.head_ref_name.clone(), &pr.head_ref_oid, &original)
+    } else {
+        (
+            format!("feat/autonomous-issue-{issue}"),
+            &base.base_oid,
+            base,
+        )
+    };
     let executor_root = executor_worktree_root()?;
     harden_executor_worktree_root(&canonical_repo, &executor_root)?;
     let scope_root = executor_root.join(scope);
@@ -22501,10 +22496,13 @@ fn provision_issue_worktree_for_claim(
             &canonical_repo,
             &["worktree", "add", "--quiet", "-b", &branch],
             &path,
-            &[&base.base_oid],
+            &[start_oid],
         )?;
         record_worktree_creation_identity(&canonical_repo, &branch, base)?;
         validate_existing_worktree(&canonical_repo, &path, &branch, &scope_root, base)?;
+    }
+    if adoption.is_some() && git_stdout(&path, &["rev-parse", "HEAD"])? != *start_oid {
+        return Err("local branch differs from adopted PR; refusing overwrite".to_string());
     }
     if let Some((claim_id, invocation_id)) = generation {
         ensure_active_worktree_ownership(

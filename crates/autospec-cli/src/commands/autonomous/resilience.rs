@@ -592,6 +592,46 @@ fn lease_token() -> String {
     format!("{}-{}-{sequence}", std::process::id(), now_nanos())
 }
 
+pub(super) fn capped_issues(
+    repo: &str,
+    candidates: impl Iterator<Item = u64>,
+) -> Result<std::collections::BTreeSet<u64>, String> {
+    let store = ResilienceStore::from_env(repo)?;
+    let mut capped = std::collections::BTreeSet::new();
+    for issue in candidates {
+        let count =
+            store.read_failures(Some(issue)).map_err(
+                |error| match store_error_to_lifecycle_error(error) {
+                    LifecycleAdmissionError::Diagnostic(reason) => reason,
+                    LifecycleAdmissionError::Reject(reason) => reason.to_string(),
+                },
+            )?;
+        if count >= autospec_core::autonomous_lifecycle::ISSUE_FAILURE_CAP {
+            capped.insert(issue);
+        }
+    }
+    Ok(capped)
+}
+
+pub(super) fn dispatch_limits(
+    options: &super::Options,
+) -> Result<(u64, u64, u64), LifecycleAdmissionError> {
+    Ok((
+        lifecycle_budget(
+            options.budget_tokens,
+            "AUTOSPEC_AUTONOMOUS_LIFETIME_TOKENS",
+            DEFAULT_LIFETIME_TOKENS,
+        )?,
+        lifecycle_budget(
+            options.budget_issues,
+            "AUTOSPEC_AUTONOMOUS_LIFETIME_ISSUES",
+            DEFAULT_LIFETIME_ISSUES,
+        )?,
+        // Match the conservative authorization ceiling in scripts/autospec-autonomy-gate.sh.
+        lifecycle_budget(None, "AUTOSPEC_AUTONOMOUS_TOKEN_CAP", 500_000)?,
+    ))
+}
+
 pub(super) fn admit_lifecycle(
     repo: &str,
     issue: Option<u64>,
@@ -932,50 +972,8 @@ enum Decision {
     Reject(&'static str),
 }
 
-fn emit(decision: Decision, spend: Option<&ResilienceSpend>) -> Result<(), CommandFailure> {
-    let spend_suffix = spend.map(spend_json_suffix).unwrap_or_default();
-    let (body, exit_code) = match decision {
-        Decision::Available => (format!("{{\"decision\":\"available\"{spend_suffix}}}"), 0),
-        Decision::Held => (format!("{{\"decision\":\"held\"{spend_suffix}}}"), 20),
-        Decision::Reclaim(reason) => (
-            format!(
-                "{{\"decision\":\"reclaim\",\"reason\":\"{}\"{spend_suffix}}}",
-                reclaim_name(reason)
-            ),
-            0,
-        ),
-        Decision::Park(reason) => (
-            format!("{{\"decision\":\"park\",\"reason\":\"{reason}\"{spend_suffix}}}"),
-            20,
-        ),
-        Decision::Reject(reason) => (
-            format!("{{\"decision\":\"reject\",\"reason\":\"{reason}\"{spend_suffix}}}"),
-            3,
-        ),
-    };
-    println!("{body}");
-    if exit_code == 0 {
-        Ok(())
-    } else {
-        Err(CommandFailure::status(String::new(), exit_code))
-    }
-}
-
-fn spend_json_suffix(spend: &ResilienceSpend) -> String {
-    format!(
-        ",\"spend\":{{\"tokens\":{},\"issues\":{},\"filed_issues\":{},\"budget_issues\":{}}}",
-        spend.tokens, spend.budget_issues, spend.filed_issues, spend.budget_issues
-    )
-}
-
-fn reclaim_name(reason: ConductorLeaseReclaim) -> &'static str {
-    match reason {
-        ConductorLeaseReclaim::DeadSameHostPid => "dead_same_host_pid",
-        ConductorLeaseReclaim::MissingHeartbeat => "missing_heartbeat",
-        ConductorLeaseReclaim::Abandoned => "abandoned",
-        ConductorLeaseReclaim::ClaimedExpired => "claimed_expired",
-    }
-}
+mod decision_output;
+use decision_output::*;
 
 fn env_path(name: &str, suffix: &[&str]) -> PathBuf {
     env::var(name)

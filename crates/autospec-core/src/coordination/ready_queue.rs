@@ -51,6 +51,16 @@ impl RemoteIssue {
         }
     }
 
+    /// Apply the queue's dependency rules to a read-only issue snapshot.
+    /// Missing references remain open, just as they do at dispatch.
+    pub fn unmet_dependencies(
+        &self,
+        known: &BTreeMap<u64, RemoteIssue>,
+        policy: &QueuePolicy,
+    ) -> Vec<u64> {
+        evaluate_dependencies(self, known, policy).0
+    }
+
     fn has_label(&self, label: &str) -> bool {
         self.labels.iter().any(|candidate| candidate == label)
     }
@@ -435,6 +445,26 @@ impl ReadyQueuePlan {
     }
 }
 
+fn select_batch(ready: &[QueueIssueView], effective_batch_size: usize) -> Vec<QueueIssueView> {
+    if effective_batch_size == 0 {
+        Vec::new()
+    } else if ready
+        .first()
+        .is_some_and(|issue| issue.parallel_safe == Some(false))
+    {
+        ready.first().cloned().into_iter().collect()
+    } else {
+        ready
+            .iter()
+            .filter(|issue| issue.parallel_safe != Some(false))
+            .take(effective_batch_size)
+            .cloned()
+            .collect()
+    }
+}
+
+mod batch;
+
 pub fn plan_ready_queue(input: &ReadyQueueInput) -> ReadyQueuePlan {
     plan_ready_queue_with_trusted_actors(input, &["berlinguyinca"])
 }
@@ -662,21 +692,7 @@ pub fn plan_ready_queue_with_trusted_actors(
             .then_with(|| a.issue.number.cmp(&b.issue.number))
     });
 
-    let batch = if effective_batch_size == 0 {
-        Vec::new()
-    } else if ready
-        .first()
-        .is_some_and(|issue| issue.parallel_safe == Some(false))
-    {
-        ready.first().cloned().into_iter().collect()
-    } else {
-        ready
-            .iter()
-            .filter(|issue| issue.parallel_safe != Some(false))
-            .take(effective_batch_size)
-            .cloned()
-            .collect()
-    };
+    let batch = select_batch(&ready, effective_batch_size);
     // #4475 invariant: a label that gates readiness must be removable. A
     // permanent (tier/class) label in the readiness predicate is a defect — it
     // would delete the issue from the plan regardless of dependency state — so
@@ -920,73 +936,8 @@ fn contains_issue_reference(text: &str, verb: &str, issue: &str) -> bool {
     false
 }
 
-fn evaluate_dependencies(
-    issue: &RemoteIssue,
-    known: &BTreeMap<u64, RemoteIssue>,
-    policy: &QueuePolicy,
-) -> (Vec<u64>, Vec<u64>, Vec<NonBlockingReference>) {
-    let mut unmet = Vec::new();
-    let mut cycles = Vec::new();
-    let mut refs = Vec::new();
-    for dependency in dependency_numbers(&issue.body) {
-        let target = known.get(&dependency).cloned().unwrap_or_else(|| {
-            RemoteIssue::open(
-                dependency,
-                format!("issue-{dependency}"),
-                "",
-                Vec::new(),
-                "",
-            )
-        });
-        if target.closed {
-            continue;
-        }
-        if target.labels.iter().any(|label| {
-            policy
-                .non_blocking_dependency_labels
-                .contains(&label.to_ascii_lowercase())
-        }) {
-            refs.push(NonBlockingReference {
-                issue: dependency,
-                reason: "epic_label".to_string(),
-                cycle: false,
-            });
-            continue;
-        }
-        if target_tracks_issue(&target.body, issue.number) {
-            refs.push(NonBlockingReference {
-                issue: dependency,
-                reason: "children_back_edge".to_string(),
-                cycle: true,
-            });
-            continue;
-        }
-        if dependency_reaches(&target, issue.number, known, &mut BTreeSet::new()) {
-            cycles.push(dependency);
-        }
-        unmet.push(dependency);
-    }
-    (unmet, cycles, refs)
-}
-
-fn dependency_reaches(
-    issue: &RemoteIssue,
-    target: u64,
-    known: &BTreeMap<u64, RemoteIssue>,
-    seen: &mut BTreeSet<u64>,
-) -> bool {
-    if !seen.insert(issue.number) {
-        return false;
-    }
-    dependency_numbers(&issue.body)
-        .into_iter()
-        .any(|dependency| {
-            dependency == target
-                || known
-                    .get(&dependency)
-                    .is_some_and(|next| dependency_reaches(next, target, known, seen))
-        })
-}
+mod dependencies;
+use dependencies::*;
 
 /// Extract the dependency numbers declared in the `## Dependencies` section.
 ///

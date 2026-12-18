@@ -229,7 +229,15 @@ pub(super) fn validate_review_receipt(
     state_path: &Path,
     state: &PersistedInvocation,
 ) -> Result<(), String> {
+    validated_review(state_path, state).map(|_| ())
+}
+
+pub(super) fn validated_review(
+    state_path: &Path,
+    state: &PersistedInvocation,
+) -> Result<(ResolvedReviewPolicy, ReviewVerdict), String> {
     let path = review_receipt_path(state_path, state)?;
+    reject_symlink_path(&path)?;
     validate_private_state_file(&path)?;
     let value: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(&path)
@@ -294,5 +302,5 @@ pub(super) fn validate_review_receipt(
     {
         return Err("executor independent review semantic result mismatch".to_string());
     }
-    Ok(())
+    Ok((policy, verdict))
 }

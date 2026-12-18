@@ -48,6 +48,7 @@ fn autonomous_executor_bridge_codex_sandbox_entrypoint_retries_pruned_worktree_r
     let previous_config = std::env::var_os("AUTOSPEC_CONFIG_DIR");
     std::env::set_var("AUTOSPEC_CONFIG_DIR", &config);
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: fixture.repo.clone(),
         issue: state.identity.issue,
@@ -137,6 +138,7 @@ fn autonomous_executor_bridge_codex_sandbox_entrypoint_cleanup_ignores_missing_c
     let previous_aliases = std::env::var_os("AUTOSPEC_HARNESS_RUNTIME_ALIASES");
     std::env::set_var("AUTOSPEC_HARNESS_RUNTIME_ALIASES", &aliases);
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: fixture.repo.clone(),
         issue: state.identity.issue,
@@ -215,6 +217,7 @@ fn autonomous_executor_bridge_codex_sandbox_entrypoint_pending_sidecar_cleanup_s
     let previous_aliases = std::env::var_os("AUTOSPEC_HARNESS_RUNTIME_ALIASES");
     std::env::set_var("AUTOSPEC_HARNESS_RUNTIME_ALIASES", &aliases);
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: fixture.repo.clone(),
         issue: state.identity.issue,
@@ -307,6 +310,7 @@ fn autonomous_executor_bridge_codex_sandbox_entrypoint_interrupted_partial_clean
     std::env::set_var("AUTOSPEC_HARNESS_RUNTIME_ALIASES", &aliases);
     std::env::set_var("AUTOSPEC_TEST_EXACT_EVIDENCE_CLAIM", "1");
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: fixture.repo.clone(),
         issue: state.identity.issue,
@@ -466,6 +470,7 @@ fn autonomous_executor_bridge_codex_sandbox_entrypoint_live_recovery_skips_faili
     std::env::set_var("AUTOSPEC_HARNESS_RUNTIME_ALIASES", &aliases);
     std::env::set_var("AUTOSPEC_TEST_EXACT_EVIDENCE_CLAIM", "1");
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: durable.identity.repository.clone(),
         repository_path: fixture.repo.clone(),
         issue: durable.identity.issue,
