@@ -17,7 +17,11 @@ Preflight reads GitHub and local state without changing labels, generating keys,
 | --- | --- |
 | `authorization_matches` | The stored grant matches the requested scope and options. Preflight alone grants no permission. |
 | `checks.ready` | Launch prerequisites passed. The queue still checks dependencies, issue safety, resource limits and exact claim ownership. |
-| `checks.capacity` | Recorded lifetime usage, remaining token allowance and budgeted worker slots. Other queue constraints may lower actual parallelism. Usage depends on the configured spend ledger. |
+| `checks.capacity` | The external spend ledger, local launch reservations, remaining allowance and worker slots. Slot count describes capacity even when the queue has no eligible work. |
+| `checks.eligible_issues` | Issue IDs with acceptable labels, PR evidence and no unresolved direct dependencies. Other queue gates can still defer them. |
+| `checks.dependency_impact` | Prerequisites ranked by how many issues each would unblock alone. Each row names the issue, its PR when known, the count and affected issue IDs. A held prerequisite can rank first. Only the operator can release a human hold. |
+| `unmet_dependencies` | Direct prerequisites still open, including those outside the requested scope. Reading them does not authorize changes. |
+| `checks.recovering_drafts` | Drafts with matching local executor state, authorization, active claim, branch and commit. Recovery preserves ownership. New claims cannot adopt drafts. |
 | `status` on each issue | `adopt` identifies a unique linked PR, `fresh` has no match, and `blocked` explains ambiguous or unsafe evidence. |
 | `queue_eligible` and `queue_blockers` | The current labels and PR allow consideration, or the listed holds need attention. A recoverable PR can still be held. |
 
@@ -38,11 +42,14 @@ autospec autonomous start --repo example/project --repo-dir /work/project
 | `merge` | Require a separate reviewer on a different known provider, a valid signed review for the exact head, normal merge gates and repository protections. The scoped path uses no administrator override. A separate operator signing policy can block this mode. |
 | `deploy` | Add a single GitHub Actions dispatch after all merge and acceptance checks pass. Supply both `--workflow release.yml` and `--acceptance-check /absolute/path`. |
 
-The grant expires after seven days. Only explicit terminal authorization can replace it. Grant files and per-grant keys live under the operator's private `~/.autospec/state/roadmaps` directory. A changed grant invalidates earlier worker bindings. Use `autospec autonomous stop` for an active run and `autospec autonomous roadmap revoke --repo example/project --repo-dir /work/project` to invalidate future use. Revocation leaves a record so a restart cannot fall back to broader authority.
+The grant expires after seven days. Start without a budget override or use the exact authorized ceiling. Only explicit terminal authorization can replace it. Grant files and per-grant keys live under the operator's private `~/.autospec/state/roadmaps` directory. A changed grant invalidates earlier worker bindings. Use `autospec autonomous stop` for an active run and `autospec autonomous roadmap revoke --repo example/project --repo-dir /work/project` to invalidate future use. Revocation leaves a record so a restart cannot fall back to broader authority.
 
 ## Capacity and recovery
 
-For parallel execution, set `AUTOSPEC_AUTONOMOUS_PARALLEL=1` on the continuous conductor. It runs up to three independent implementation workers, two simultaneous reviews and one merge at a time. Unknown or overlapping write paths force serialization. Workers persist their own claim and invocation state. The repository lease and spend ledger are shared. The token limit is a lifetime admission ceiling. It cannot cancel tokens already being generated. Parallel admission reserves `AUTOSPEC_AUTONOMOUS_TOKEN_CAP` per slot, defaulting to 500,000. If the remaining headroom cannot fund one slot, the parallel conductor parks.
+For parallel execution, set `AUTOSPEC_AUTONOMOUS_PARALLEL=1` on the continuous conductor. It runs up to three independent implementation workers, two simultaneous reviews and one merge at a time. Unknown or overlapping write paths force serialization. Workers persist their own claim and invocation state. The repository lease and spend ledger are shared.
+Set `AUTOSPEC_AUTONOMOUS_TOKEN_CAP` before authorization to size the reservation for each implementation or review invocation. The default is 500,000 tokens. Each retry that launches a model incurs a new reservation. Reattaching to an existing process uses the original one. The grant pins this amount. Budget for both implementation and review before choosing parallelism.
+
+AutoSpec locks and syncs a private reservation ledger before each launch. The admission check adds these reservations to usage reported by the external spend ledger. Overlapping accounting can stop work early. A lost response earns no automatic refund. The reservation is an estimate. Enforce a hard token limit at the provider for workloads that require one. The grant ledger survives restarts. A new authorization starts a new reservation ledger, so account for any usage missing from the external ledger before granting a new budget.
 
 Keep the provider environment consistent between preflight and the run. Gateway pressure signals including HTTP 429 and 503 delay new parallel dispatch for 60 seconds. Follow issue-specific blocker messages in the conductor log. Held PRs and capped candidates can yield to unrelated work. Missing claim proof, invalid policy or a hard budget limit can stop the run.
 
