@@ -189,7 +189,22 @@ pub(super) fn open_bound_accountability(
         .map_err(|error| CommandFailure::diagnostic(error.to_string()))
 }
 
+// Workers share a single journal sequence, outbox and epic. Keep the entire
+// open/read/append/project transaction exclusive, including deduplication.
+static JOURNAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(super) fn record_accountability_event(
+    layout: &RunLayout,
+    event: accountability::AccountabilityEvent,
+    project: bool,
+) -> Result<(), CommandFailure> {
+    let _guard = JOURNAL
+        .lock()
+        .map_err(|_| CommandFailure::diagnostic("accountability journal interrupted"))?;
+    record_event_locked(layout, event, project)
+}
+
+fn record_event_locked(
     layout: &RunLayout,
     event: accountability::AccountabilityEvent,
     project: bool,
@@ -237,12 +252,15 @@ pub(super) fn record_accountability_event_once(
     event: accountability::AccountabilityEvent,
     project: bool,
 ) -> Result<(), CommandFailure> {
+    let _guard = JOURNAL
+        .lock()
+        .map_err(|_| CommandFailure::diagnostic("accountability journal interrupted"))?;
     let store = open_bound_accountability(layout)?;
     if store.has_event(&event.kind) {
         return Ok(());
     }
     drop(store);
-    record_accountability_event(layout, event, project)
+    record_event_locked(layout, event, project)
 }
 
 pub(super) fn mark_accountability_spawned(layout: &RunLayout) -> Result<(), CommandFailure> {

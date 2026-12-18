@@ -23,10 +23,10 @@ mod branch_predecessor;
 mod cleanup_reap;
 #[cfg(target_os = "linux")]
 mod cleanup_restart;
-mod closes_authorized_roundtrip;
 mod closeout_harness;
 mod closeout_remote;
 mod closeout_repairs;
+mod closes_authorized_roundtrip;
 mod closure_keyword_selector;
 mod codex_permission;
 #[cfg(unix)]
@@ -100,6 +100,8 @@ mod support_harness_env;
 pub(super) mod support_invocation;
 mod support_launch;
 mod support_review;
+pub(super) use support_review::write_valid_schema5_review_receipt;
+mod roadmap_recovery;
 mod support_shim;
 mod sync_integration;
 mod terminal_label;

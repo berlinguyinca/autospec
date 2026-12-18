@@ -148,11 +148,36 @@ fn attestation_key(
 ) -> Result<Option<Vec<u8>>, String> {
     let root = repo_root.map_or_else(|| PathBuf::from("."), PathBuf::from);
     // Without --repo there is no default branch to ask; the operator's config still decides.
-    let base = repo.map_or(gate::Base::None, |r| gate::base_for(Some(r), &gate::Gh::default()));
+    let base = repo.map_or(gate::Base::None, |r| {
+        gate::base_for(Some(r), &gate::Gh::default())
+    });
     let trusted = gate::trusted(&root, operator, &base);
     match trusted.key_file {
         None => Ok(None),
-        Some(file) => gate::load_attestation_key(&file, Some(&root)).map(Some),
+        Some(file) => {
+            // The operator config path for --write-report is caller supplied.
+            // A roadmap key can sign only the live executor's review, never
+            // arbitrary JSON votes submitted through that interface.
+            let key = gate::load_attestation_key(&file, Some(&root))?;
+            reject_roadmap_signer(&gate::default_state_root()?, std::path::Path::new(&file))?;
+            Ok(Some(key))
+        }
+    }
+}
+
+fn reject_roadmap_signer(state: &std::path::Path, file: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let real = file.canonicalize().map_err(|e| e.to_string())?;
+    if real.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+        return Err("attestation key has multiple filesystem links".into());
+    }
+    match state.join("roadmaps").canonicalize() {
+        Ok(dir) if real.starts_with(&dir) => {
+            Err("roadmap keys require an observed executor review".into())
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("check reserved roadmap keys: {e}")),
     }
 }
 
@@ -187,6 +212,17 @@ fn write_promotion_report(
     votes_digest: &str,
     key: Option<&[u8]>,
 ) -> Result<(), String> {
+    write_atomic(path, &promotion_report(target, outcome, votes_digest, key))
+}
+
+/// The executor also uses this encoding, but supplies its own validated votes
+/// and publishes the result with the bridge's private, create-once writer.
+pub(super) fn promotion_report(
+    target: &str,
+    outcome: &QuorumOutcome,
+    votes_digest: &str,
+    key: Option<&[u8]>,
+) -> serde_json::Value {
     let (verdict, ready) = match outcome.status {
         QuorumStatus::Satisfied => ("pass", true),
         QuorumStatus::Blocked => ("blocked", false),
@@ -216,7 +252,7 @@ fn write_promotion_report(
             autospec_core::autonomous::review_quorum::hmac_sha256_hex(key, &message),
         );
     }
-    write_atomic(path, &body)
+    body
 }
 
 /// Temp file + rename, so a reader never sees half a report and a crash leaves the old one.
@@ -267,7 +303,10 @@ fn verify_report(args: &[String], strict: bool) -> Result<i32, String> {
     )?;
     // The trust anchor is not caller-chosen on the merge path: `--operator-config` and
     // `--no-live` exist for the test harness (debug builds) only.
-    if strict && !cfg!(debug_assertions) && (f.contains_key("operator-config") || f.contains_key("no-live")) {
+    if strict
+        && !cfg!(debug_assertions)
+        && (f.contains_key("operator-config") || f.contains_key("no-live"))
+    {
         return Err("merge-gate does not accept --operator-config or --no-live".to_string());
     }
     // The merge path refuses a caller script that predates this gate's contract.
@@ -309,7 +348,17 @@ fn verify_report(args: &[String], strict: bool) -> Result<i32, String> {
     println!("{body}");
     // 3 = the quorum refused (1 stays the blast-radius fence's code in the guarded merge)
     // 3 = refused by policy, 4 = could not determine (gh/transport failure; retry)
-    Ok(if ok { 0 } else if strict { if body["retry"] == true { 4 } else { 3 } } else { 1 })
+    Ok(if ok {
+        0
+    } else if strict {
+        if body["retry"] == true {
+            4
+        } else {
+            3
+        }
+    } else {
+        1
+    })
 }
 
 /// A refused merge must not leave a stale "verified" mark on the PR: remove the labels that
@@ -527,4 +576,29 @@ fn config_check(args: &[String]) -> Result<i32, String> {
         p = path.display()
     );
     Ok(1)
+}
+
+#[cfg(test)]
+mod roadmap_signing_tests {
+    use super::*;
+
+    #[test]
+    fn roadmap_keys_are_not_available_to_the_file_based_signer() {
+        let state = std::env::temp_dir().join(format!("roadmap-signing-{}", std::process::id()));
+        let protected = state.join("roadmaps").join("repo");
+        fs::create_dir_all(&protected).unwrap();
+        let key = protected.join("grant");
+        fs::write(&key, [42u8; 32]).unwrap();
+        let other = state.join("other");
+        fs::write(&other, [24u8; 32]).unwrap();
+        assert!(reject_roadmap_signer(&state, &other).is_ok());
+        assert!(reject_roadmap_signer(&state, &key).is_err());
+        let alias = state.join("alias");
+        std::os::unix::fs::symlink(&protected, &alias).unwrap();
+        assert!(reject_roadmap_signer(&state, &alias.join("grant")).is_err());
+        let link = state.join("another-key");
+        fs::hard_link(&key, &link).unwrap();
+        assert!(reject_roadmap_signer(&state, &link).is_err());
+        fs::remove_dir_all(state).unwrap();
+    }
 }

@@ -93,9 +93,9 @@ fn review_safety(args: &[String]) -> Result<(), CommandFailure> {
 pub(crate) fn review_safety_for_repo(
     repo: &str,
     limit: usize,
-    issue: Option<u64>,
+    allowed: Option<&[u64]>,
 ) -> Result<ReviewSafetyTotals, CommandFailure> {
-    review_safety_for_repo_with_recheck(repo, limit, issue, false)
+    review_safety_scoped(repo, limit, None, false, allowed)
 }
 
 pub(crate) fn review_safety_for_repo_with_recheck(
@@ -104,8 +104,19 @@ pub(crate) fn review_safety_for_repo_with_recheck(
     issue: Option<u64>,
     recheck: bool,
 ) -> Result<ReviewSafetyTotals, CommandFailure> {
+    review_safety_scoped(repo, limit, issue, recheck, None)
+}
+
+fn review_safety_scoped(
+    repo: &str,
+    limit: usize,
+    issue: Option<u64>,
+    recheck: bool,
+    allowed: Option<&[u64]>,
+) -> Result<ReviewSafetyTotals, CommandFailure> {
     let scope = RecheckScope::new(recheck, issue.is_some());
-    let issues = review_safety_issues(repo, issue)?;
+    let mut issues = review_safety_issues(repo, issue)?;
+    issues.retain(|issue| allowed.is_none_or(|ids| ids.contains(&issue.number)));
     let (mut totals, candidates) = review_safety_candidates(issues, limit, scope)?;
     for candidate in candidates {
         let outcome = review_safety_candidate(repo, &candidate, scope).unwrap_or_else(|error| {
@@ -543,8 +554,19 @@ pub(crate) fn ready_plan_for(
     repo: &str,
     batch_size: usize,
 ) -> Result<ReadyQueuePlan, CommandFailure> {
+    ready_plan_scoped(repo, batch_size, None)
+}
+
+pub(crate) fn ready_plan_scoped(
+    repo: &str,
+    batch_size: usize,
+    allowed: Option<&[u64]>,
+) -> Result<ReadyQueuePlan, CommandFailure> {
     let mut active = list_issues(repo, "in-progress-by-bot")?;
     for issue in &active {
+        if allowed.is_some_and(|ids| !ids.contains(&issue.number)) {
+            continue;
+        }
         let _ = reconcile_authoritative_active_issue(repo, issue.number);
         let _ = recover_active_issue(repo, issue.number, 300);
         let _ = requeue_abandoned_active_issue(repo, issue.number);
@@ -563,7 +585,7 @@ pub(crate) fn ready_plan_for(
     let pull_requests = list_pull_requests(repo);
     let only_issues = only_issues();
     let mut policy = QueuePolicy::new(batch_size, max_repo_workers());
-    policy.only_issues = only_issues.clone();
+    policy.only_issues = scoped_issues(&only_issues, allowed);
     policy.non_blocking_dependency_labels = non_blocking_dependency_labels();
     let safety_policy = load_issue_safety_policy(None)?;
     if safety_policy.has_unsupported_pattern {
@@ -869,6 +891,22 @@ fn command_error(output: &Output) -> String {
     }
 }
 
+fn scoped_issues(selected: &BTreeSet<u64>, allowed: Option<&[u64]>) -> BTreeSet<u64> {
+    let Some(allowed) = allowed else {
+        return selected.clone();
+    };
+    let mut intersection = allowed
+        .iter()
+        .copied()
+        .filter(|id| selected.is_empty() || selected.contains(id))
+        .collect::<BTreeSet<_>>();
+    // QueuePolicy uses the empty set to mean all. Zero is never a GitHub issue.
+    if intersection.is_empty() {
+        intersection.insert(0);
+    }
+    intersection
+}
+
 fn only_issues() -> BTreeSet<u64> {
     std::env::var("AUTOSPEC_RUN_ONLY_ISSUES")
         .unwrap_or_default()
@@ -877,7 +915,7 @@ fn only_issues() -> BTreeSet<u64> {
         .collect()
 }
 
-fn non_blocking_dependency_labels() -> BTreeSet<String> {
+pub(crate) fn non_blocking_dependency_labels() -> BTreeSet<String> {
     std::env::var("AUTOSPEC_NON_BLOCKING_DEP_LABELS")
         .unwrap_or_else(|_| "epic umbrella".to_string())
         .split(|character: char| character.is_ascii_whitespace() || character == ',')

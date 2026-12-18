@@ -128,7 +128,10 @@ fn providers_are_diverse(
     }
 }
 
-fn known_provider(kind: HarnessKind, environment: &BTreeMap<String, OsString>) -> Option<String> {
+pub(super) fn known_provider(
+    kind: HarnessKind,
+    environment: &BTreeMap<String, OsString>,
+) -> Option<String> {
     match kind {
         HarnessKind::Claude => Some("anthropic".to_string()),
         HarnessKind::Codex => Some("openai".to_string()),
@@ -193,6 +196,55 @@ fn resolve_review_harness(
     config.resolve(&selected_environment)
 }
 
+/// Strengthen selection without changing the requirements digest already
+/// sealed into integration evidence at the premerge stage.
+pub(super) fn resolve_roadmap_reviewer(
+    config: &HarnessConfig,
+    requirements: ReviewRequirements,
+    implementer: HarnessKind,
+    environment: &BTreeMap<String, OsString>,
+) -> Result<ResolvedReviewPolicy, String> {
+    let reviewer = roadmap_reviewer_harness(config, implementer, environment)?.kind;
+    Ok(ResolvedReviewPolicy {
+        requirements,
+        reviewer_harness: reviewer,
+        provider_diversified: true,
+        selection_reason: selection_reason_with_pi_provider(
+            reviewer,
+            "roadmap:provider-diversified",
+            environment,
+        ),
+    })
+}
+
+pub(super) fn roadmap_reviewer_harness(
+    config: &HarnessConfig,
+    implementer: HarnessKind,
+    environment: &BTreeMap<String, OsString>,
+) -> Result<ResolvedHarness, String> {
+    let original = resolve_review_harness(config, implementer, environment)?;
+    for alias in &config.aliases {
+        if !providers_are_diverse(alias.kind, implementer, environment) {
+            continue;
+        }
+        if let Ok(candidate) = resolve_review_harness(config, alias.kind, environment) {
+            if candidate.executable == original.executable {
+                continue;
+            }
+            #[cfg(unix)]
+            {
+                let a = fs::metadata(&original.executable).map_err(|e| e.to_string())?;
+                let b = fs::metadata(&candidate.executable).map_err(|e| e.to_string())?;
+                if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
+                    continue;
+                }
+            }
+            return Ok(candidate);
+        }
+    }
+    Err("roadmap review requires an independent harness on a different known provider".into())
+}
+
 pub(super) fn resolve_independent_reviewer(
     request: &ExecutorBridgeRequest,
     state: &PersistedInvocation,
@@ -208,12 +260,12 @@ pub(super) fn resolve_independent_reviewer(
 
     let config = HarnessConfig::load(&state.identity.repository_path, environment)?;
     let inventory = executor_review_inventory(state)?;
-    let policy = resolve_review_policy(
-        &config,
-        review_requirements_for_inventory(request, &inventory),
-        state.harness,
-        environment,
-    )?;
+    let requirements = review_requirements_for_inventory(request, &inventory);
+    let policy = if roadmap_review::mode(&request.state_path, state)?.is_some() {
+        resolve_roadmap_reviewer(&config, requirements, state.harness, environment)?
+    } else {
+        resolve_review_policy(&config, requirements, state.harness, environment)?
+    };
     let evidence = load_bound_review_evidence(state, &policy.requirements, inventory)?;
     let resolved = resolve_review_harness(&config, policy.reviewer_harness, environment)?;
     validate_external_reviewer_executable(state, &resolved.executable)?;

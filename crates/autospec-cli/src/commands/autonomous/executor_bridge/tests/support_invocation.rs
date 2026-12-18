@@ -113,6 +113,7 @@ pub(super) fn reviewer_request(
     state_path: PathBuf,
 ) -> ExecutorBridgeRequest {
     ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,
@@ -129,6 +130,7 @@ pub(super) fn reviewer_request(
 
 pub(crate) fn persisted_invocation() -> PersistedInvocation {
     PersistedInvocation {
+        adopted_body_digest: None,
         schema: 1,
         identity: BridgeIdentity {
             repository: "owner/repo".to_string(),

@@ -21,6 +21,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// `{"<owner>/<repo>": {"<issue-number>": consecutive-count}}`.
+static UPDATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 type StreakState = BTreeMap<String, BTreeMap<String, usize>>;
 
 fn state_path() -> std::path::PathBuf {
@@ -71,6 +73,7 @@ pub fn record_zero_output(repo: &str, issue: u64) {
 }
 
 pub(super) fn record_at(path: &Path, repo: &str, issue: u64) {
+    let _guard = UPDATE.lock().unwrap_or_else(|error| error.into_inner());
     let mut state = read_state(path);
     let streaks = state.entry(repo.to_string()).or_default();
     *streaks.entry(issue.to_string()).or_insert(0) += 1;
@@ -88,6 +91,7 @@ pub fn clear(repo: &str, issue: u64) {
 }
 
 pub(super) fn clear_at(path: &Path, repo: &str, issue: u64) {
+    let _guard = UPDATE.lock().unwrap_or_else(|error| error.into_inner());
     let mut state = read_state(path);
     let Some(streaks) = state.get_mut(repo) else {
         return;

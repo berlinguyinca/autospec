@@ -412,6 +412,7 @@ fn autonomous_executor_bridge_recovery_rejects_replaced_foreign_repository() {
         runtime_session_id: None,
     };
     let invocation = PersistedInvocation {
+        adopted_body_digest: None,
         schema: bridge::INVOCATION_SCHEMA,
         identity: identity.clone(),
         harness: HarnessKind::Codex,

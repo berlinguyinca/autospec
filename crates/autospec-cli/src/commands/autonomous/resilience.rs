@@ -592,6 +592,46 @@ fn lease_token() -> String {
     format!("{}-{}-{sequence}", std::process::id(), now_nanos())
 }
 
+pub(super) fn capped_issues(
+    repo: &str,
+    candidates: impl Iterator<Item = u64>,
+) -> Result<std::collections::BTreeSet<u64>, String> {
+    let store = ResilienceStore::from_env(repo)?;
+    let mut capped = std::collections::BTreeSet::new();
+    for issue in candidates {
+        let count =
+            store.read_failures(Some(issue)).map_err(
+                |error| match store_error_to_lifecycle_error(error) {
+                    LifecycleAdmissionError::Diagnostic(reason) => reason,
+                    LifecycleAdmissionError::Reject(reason) => reason.to_string(),
+                },
+            )?;
+        if count >= autospec_core::autonomous_lifecycle::ISSUE_FAILURE_CAP {
+            capped.insert(issue);
+        }
+    }
+    Ok(capped)
+}
+
+pub(super) fn dispatch_limits(
+    options: &super::Options,
+) -> Result<(u64, u64, u64), LifecycleAdmissionError> {
+    Ok((
+        lifecycle_budget(
+            options.budget_tokens,
+            "AUTOSPEC_AUTONOMOUS_LIFETIME_TOKENS",
+            DEFAULT_LIFETIME_TOKENS,
+        )?,
+        lifecycle_budget(
+            options.budget_issues,
+            "AUTOSPEC_AUTONOMOUS_LIFETIME_ISSUES",
+            DEFAULT_LIFETIME_ISSUES,
+        )?,
+        // Match the conservative authorization ceiling in scripts/autospec-autonomy-gate.sh.
+        lifecycle_budget(None, "AUTOSPEC_AUTONOMOUS_TOKEN_CAP", 500_000)?,
+    ))
+}
+
 pub(super) fn admit_lifecycle(
     repo: &str,
     issue: Option<u64>,

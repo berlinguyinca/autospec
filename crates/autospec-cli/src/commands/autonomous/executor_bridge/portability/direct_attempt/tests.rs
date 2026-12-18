@@ -49,6 +49,7 @@ fn portable_supervision_state(fixture: &DirectFixture) -> PersistedInvocation {
     let head = git_stdout(&fixture.worktree, &["rev-parse", "HEAD"])
         .expect("read supervision fixture head");
     PersistedInvocation {
+        adopted_body_digest: None,
         schema: 1,
         identity: BridgeIdentity {
             repository: "owner/repo".into(),

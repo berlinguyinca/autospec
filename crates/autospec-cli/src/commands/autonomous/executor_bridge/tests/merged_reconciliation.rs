@@ -182,6 +182,7 @@ fn autonomous_executor_bridge_reconciles_merged_existing_worktree_before_stale_p
     );
     std::env::set_var("AUTOSPEC_CLAIM_RETRY_SLEEP_MS", "0");
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,

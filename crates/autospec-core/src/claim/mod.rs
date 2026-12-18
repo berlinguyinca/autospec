@@ -1795,7 +1795,8 @@ fn parse_executor_result_evidence_comment(body: &str) -> Result<ExecutorResultEv
     ExecutorResultEvidence::parse_json(payload.trim())
 }
 
-fn closes_issue(body: &str, issue: u64) -> bool {
+/// Whether a body names this local issue with an explicit closing keyword.
+pub fn closes_issue(body: &str, issue: u64) -> bool {
     let body = body.to_ascii_lowercase();
     let issue = format!("#{issue}");
     [

@@ -309,6 +309,7 @@ fn autonomous_executor_bridge_reconciles_draft_base_before_premerge_evidence() {
     git(&fixture.root.join("seed"), &["push", "origin", "main"]);
     let updated_base = git_stdout(&fixture.root.join("seed"), &["rev-parse", "HEAD"]);
     let request = bridge::ExecutorBridgeRequest {
+        roadmap: None,
         repository: state.identity.repository.clone(),
         repository_path: state.identity.repository_path.clone(),
         issue: state.identity.issue,
