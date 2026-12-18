@@ -1,18 +1,17 @@
 #!/bin/bash
 # The GitHub Actions `build-test` job, as Woodpecker runs it.
 #
-# SOURCED BY ops/ci/woodpecker-gates.sh, never run on its own -- it uses that
-# file's step() helper and its `set -euo pipefail`, and it is that file which
-# dispatches gate names. Run a gate the documented way:
-#
-#   bash ops/ci/woodpecker-gates.sh rust-clippy rust-workspace-test
-#
-# It is a SEPARATE FILE only because of the file-size ratchet this repository
-# gates on: woodpecker-gates.sh is under the 600-line limit and adding these
-# 300-odd lines to it would push it over, which the ratchet refuses -- the
-# gate's own advice being that extracting into a sibling file is the cheapest
-# cut. The split follows a real seam: everything here is one GitHub Actions
-# job, and everything there is the TeamCity migration.
+# Sourced by woodpecker-gates.sh, except when Cargo invokes the test runner.
+# Only the Compose fixtures need a client. Other binaries inherit the actual
+# host PATH so resource discovery can distinguish Docker hosts from this SIF.
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == run-test-binary ]]; then
+    shift
+    case "${1##*/}" in
+        runtime_resources-*) export PATH="${AUTOSPEC_COMPOSE_TOOLS:?}:$PATH" ;;
+    esac
+    exec "$@"
+fi
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # THE RUST build-test JOB
@@ -238,6 +237,8 @@ rust_env() {
     # Keep tools and plugin discovery outside the checkout.
     export DOCKER_CONFIG="$HOME/.local/docker-config"
     CI_TOOLS="$HOME/.local"
+    export AUTOSPEC_COMPOSE_TOOLS="$CI_TOOLS/compose-tools"
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash $PWD/ops/ci/woodpecker-rust-gates.sh run-test-binary"
     # Node-local scratch, outside the checkout: cargo has no opinion about
     # temporary storage, and the registry is read hard during a build.
     CARGO_HOME="${TMPDIR:-/tmp}/autospec-ci-cargo-${CI_PIPELINE_NUMBER:-$$}"
@@ -342,14 +343,14 @@ gate_rust_tools() {
         --output "$tmp/docker-cli.deb"
     printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/docker-cli.deb" | sha256sum --check
     dpkg-deb -x "$tmp/docker-cli.deb" "$tmp/docker-cli"
-    install -m 0755 "$tmp/docker-cli/usr/bin/docker" "$CI_TOOLS/bin/docker"
+    install -Dm0755 "$tmp/docker-cli/usr/bin/docker" "$AUTOSPEC_COMPOSE_TOOLS/docker"
     echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
     curl --fail --location --silent --show-error \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
         --output "$tmp/docker-compose"
     printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
     install -Dm0755 "$tmp/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
-    "$CI_TOOLS/bin/docker" compose version
+    "$AUTOSPEC_COMPOSE_TOOLS/docker" compose version
 
     echo "-- bats ${BATS_TAG}, ajv-cli ${AJV_CLI_VERSION}, license-checker ${LICENSE_CHECKER_VERSION}"
     # The GitHub job apt-installs bats and npm-installs the other two through

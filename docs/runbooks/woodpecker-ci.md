@@ -186,7 +186,12 @@ without running package scripts. It installs the pinned Compose binary under
 `$DOCKER_CONFIG/cli-plugins/docker-compose` in the CI tools directory.
 A standalone Compose binary renamed to `docker` receives the command twice
 and fails with `unknown docker command: "compose compose"`.
-The client and plugin resolve the configuration without starting a daemon.
+The Cargo runner adds the client directory to PATH only for the two
+`runtime_resources` binaries. They use Compose to resolve configurations
+without starting a daemon. Other tests inherit the host PATH. Global client
+installation would make the cleanup and doctor probes attempt to query an
+engine that the CI image does not provide. The runner forwards all test
+arguments and returns the executable’s status.
 
 The gate verifies the digest and then runs `docker compose version` before
 any test does. A missing or corrupt binary then fails `rust-tools` with its own
