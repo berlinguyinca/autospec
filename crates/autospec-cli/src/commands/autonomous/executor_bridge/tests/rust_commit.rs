@@ -35,7 +35,7 @@ fn autonomous_executor_bridge_direct_crash_guard_cleans_before_launch_journal_ex
         .args([
             "-c",
             &format!(
-                "sleep 30 & printf '%s' \"$!\" > '{}'; wait",
+                "sleep 30 & printf '%s' \"$!\" > '{0}.tmp' && mv '{0}.tmp' '{0}'; wait",
                 descendant_marker.display()
             ),
         ])

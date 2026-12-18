@@ -524,4 +524,5 @@ fn autonomous_executor_bridge_cleanup_resumes_after_owned_worktree_removal() {
     assert!(bridge::cleanup_record_path(&state_path, "worktree-complete").exists());
 }
 
+#[path = "base_merge_quorum.rs"]
 mod quorum;
