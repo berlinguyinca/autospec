@@ -908,13 +908,6 @@ fn verify_with_grant(args: &VerifyArgs, grant_key: Option<&str>) -> (bool, serde
                                     report_head.as_deref().unwrap_or("<none>")
                                 )));
                             }
-                            if let Some(expect) = &args.expect_head {
-                                if canonical_commit(expect).as_deref() != Some(head.as_str()) {
-                                    reasons.push(SourceProblem::policy(format!(
-                                        "live PR head {head} is not the expected head {expect}"
-                                    )));
-                                }
-                            }
                             let report_target =
                                 report["target_id"].as_str().and_then(canonical_target);
                             if report_target.as_deref() != Some(target.as_str()) {
@@ -958,19 +951,21 @@ fn verify_with_grant(args: &VerifyArgs, grant_key: Option<&str>) -> (bool, serde
                 });
             }
             Some(Ok((head, _))) => {
-                if let Some(expect) = &args.expect_head {
-                    let msg = format!("live PR head {head} is not the expected head {expect}");
-                    if canonical_commit(expect).as_deref() != Some(head.as_str())
-                        && !reasons.iter().any(|r| r.message == msg)
-                    {
-                        reasons.push(SourceProblem::policy(msg));
-                    }
-                }
                 live_head = Some(head.clone());
             }
             Some(Err(_)) => {}
         }
-    } else if live_head.is_none() {
+    }
+    // Both strict merges and report verification bind to the same live read.
+    // A non-strict, report-free lookup below is informational only.
+    if let (Some(head), Some(expect)) = (live_head.as_deref(), args.expect_head.as_deref()) {
+        if canonical_commit(expect).as_deref() != Some(head) {
+            reasons.push(SourceProblem::policy(format!(
+                "live PR head {head} is not the expected head {expect}"
+            )));
+        }
+    }
+    if !args.strict && live_head.is_none() {
         live_head = live_res.and_then(Result::ok).map(|(head, _)| head);
     }
     let ok = reasons.is_empty();
