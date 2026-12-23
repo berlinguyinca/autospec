@@ -69,11 +69,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use autospec_core::conversion_gate::{test_count_contradiction, tests_added_by_patch};
+use autospec_core::conversion_gate::tests_added_by_patch;
 use autospec_core::conversion_own_tests::{added_test_names, own_test_failure_reason};
 use autospec_core::conversion_pass::{select_fresh, Attempt, PassOutcome, PatchCandidate};
 use autospec_core::failure_attribution::attribute;
 use autospec_core::gate_registry;
+use autospec_core::green_stage_evidence::green_stage_hold;
 use autospec_core::hold_memo::{re_gate, HoldRecord};
 use autospec_core::prefilter_scope::derive_prefilter_scope;
 use autospec_core::unfed_pass::PassCounters;
@@ -1203,6 +1204,8 @@ mod conflict;
 mod delivered;
 mod gate;
 mod invalidated;
+#[cfg(test)]
+mod zero_tests_gate;
 
 use gate::{
     announce_placement, classify_stage_failure, gate_placement, report_base_broken, run_cargo,
@@ -1581,18 +1584,11 @@ fn run_gate(
             return classify_stage_failure(worktree, &stage, text);
         }
 
-        // Green stages are not yet a pass: the unchanged-count contradiction
-        // (issue #4532). `baseline_tests` is `Some` exactly when the patch adds
-        // test functions and the baseline was measured.
-        if let Some(baseline) = baseline_tests {
-            let aggregate = parse_test_run(&text);
-            let post = aggregate.passed.saturating_add(aggregate.failed);
-            if let Some(contradiction) = test_count_contradiction(tests_added, baseline, post) {
-                return GateResult::Contradiction(format!(
-                    "gate failed: {contradiction} (gate scope: {})",
-                    packages.join(" ")
-                ));
-            }
+        // Green stages are not yet a pass: a scope that ran no test measured
+        // nothing (#4105), and an unchanged count contradicts a patch that adds
+        // tests (#4532; `baseline_tests` is `Some` exactly for such a patch).
+        if let Some(reason) = green_stage_hold(&text, packages, tests_added, baseline_tests) {
+            return GateResult::Contradiction(reason);
         }
     }
     GateResult::Pass
