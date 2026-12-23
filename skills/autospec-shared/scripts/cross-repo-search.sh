@@ -118,7 +118,7 @@ for _link in "$INDEX_DIR"/*; do
     _grep_hits=$(grep -ril -E "$_pattern" "$_target"/*.md 2>/dev/null \
       | grep -v "/MEMORY\.md$" \
       | while IFS= read -r _f; do
-          _count=$(grep -ci -E "$_pattern" "$_f" 2>/dev/null || echo 0)
+          _count=$(grep -ci -E "$_pattern" "$_f" 2>/dev/null) || _count=${_count:-0}
           printf '%s\t%s\n' "$_count" "$_f"
         done \
       | sort -rn \

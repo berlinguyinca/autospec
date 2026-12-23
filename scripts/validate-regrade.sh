@@ -89,11 +89,11 @@ require_grep 'concurrent_agents' "$REGRADE" "HostConditions missing concurrent_a
 require_grep 'a_single_failing_verdict_does_not_block' "$REGRADE" "missing AC4 test"
 
 # --- Test count: regrade has at least 9 tests ---
-regrade_test_count=$(grep -c '#\[test\]' "$REGRADE" 2>/dev/null || echo 0)
+regrade_test_count=$(grep -c '#\[test\]' "$REGRADE" 2>/dev/null) || regrade_test_count=${regrade_test_count:-0}
 [ "$regrade_test_count" -ge 9 ] || fail "regrade.rs has only $regrade_test_count tests (need >= 9)"
 
 # --- Test count: deadline_ratchet has at least 5 tests ---
-ratchet_test_count=$(grep -c '#\[test\]' "$RATCHET" 2>/dev/null || echo 0)
+ratchet_test_count=$(grep -c '#\[test\]' "$RATCHET" 2>/dev/null) || ratchet_test_count=${ratchet_test_count:-0}
 [ "$ratchet_test_count" -ge 5 ] || fail "deadline_ratchet.rs has only $ratchet_test_count tests (need >= 5)"
 
 # --- Rust tests: run the affected test modules ---

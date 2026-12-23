@@ -120,7 +120,7 @@ teardown() {
     run bash "$BOOTSTRAP" --dry-run
     [ "$status" -eq 0 ]
     local count
-    count=$(printf '%s\n' "$output" | grep -c "e2e:\|CRITICAL\|needs-human-review" || echo 0)
+    count=$(printf '%s\n' "$output" | grep -c "e2e:\|CRITICAL\|needs-human-review") || count=${count:-0}
     [ "$count" -ge 14 ]
 }
 

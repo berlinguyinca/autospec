@@ -101,7 +101,7 @@ if [ -z "$_matched_files" ]; then
   _matched_files=$(grep -ril -E "$_pattern" "$MEMORY_DIR"/*.md 2>/dev/null \
     | grep -v "/MEMORY\.md$" \
     | while IFS= read -r f; do
-        count=$(grep -ci -E "$_pattern" "$f" 2>/dev/null || echo 0)
+        count=$(grep -ci -E "$_pattern" "$f" 2>/dev/null) || count=${count:-0}
         printf '%s\t%s\n' "$count" "$f"
       done \
     | sort -rn \

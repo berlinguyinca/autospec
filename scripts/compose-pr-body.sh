@@ -115,7 +115,7 @@ fi
 # missing verification line reads as "no tests were needed".
 _verify=
 if [ -f "$AC_TEST" ]; then
-    _n="$(grep -c '^[[:space:]]*@test[[:space:]]' "$AC_TEST" 2>/dev/null || printf '0')"
+    _n="$(grep -c '^[[:space:]]*@test[[:space:]]' "$AC_TEST" 2>/dev/null)" || _n="${_n:-0}"
     _verify="$(printf -- '- `bats %s` — %s acceptance test(s)' "$AC_TEST" "$_n")"
 else
     _verify="$(printf -- '- no acceptance-criteria suite at `%s`' "$AC_TEST")"

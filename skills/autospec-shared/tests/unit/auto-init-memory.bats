@@ -244,7 +244,7 @@ run_script() {
   [ "$status" -eq 0 ]
 
   local count
-  count=$(grep -c "^## Memory inventory" "$FAKE_REPO_REAL/AGENTS.md" || echo 0)
+  count=$(grep -c "^## Memory inventory" "$FAKE_REPO_REAL/AGENTS.md") || count=${count:-0}
   [ "$count" -eq 1 ]
 }
 

@@ -50,14 +50,14 @@ teardown() {
     run bash "$SCRIPT" --from-message "$MSG" --skip-refine --no-loop
     [ "$status" -eq 0 ]
     # Exactly one handoff invocation.
-    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null || echo 0)
+    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null) || n=${n:-0}
     [ "$n" -eq 1 ]
 }
 
 @test "--once is an alias for --no-loop" {
     run bash "$SCRIPT" --from-message "$MSG" --skip-refine --once
     [ "$status" -eq 0 ]
-    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null || echo 0)
+    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null) || n=${n:-0}
     [ "$n" -eq 1 ]
 }
 
@@ -66,7 +66,7 @@ teardown() {
     : > "$HOME/.autospec/continue-no-loop.flag"
     run bash "$SCRIPT" --from-message "$MSG" --skip-refine
     [ "$status" -eq 0 ]
-    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null || echo 0)
+    n=$(grep -c '^STUB_CLAUDE' "$STUB_LOG" 2>/dev/null) || n=${n:-0}
     [ "$n" -eq 1 ]
 }
 
