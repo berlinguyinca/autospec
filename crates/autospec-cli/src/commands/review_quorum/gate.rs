@@ -23,6 +23,8 @@ use autospec_core::autonomous::review_quorum::{
 use yaml_edit::Document;
 
 use super::herdr;
+use super::herdr_pipeline;
+pub use super::herdr_pipeline::MergeStrategy;
 
 pub const REPORT_SOURCE: &str = "head-bound-review-quorum";
 const DEFAULT_MAX_AGE_SECONDS: u64 = 900;
@@ -209,14 +211,14 @@ pub struct SourceProblem {
 }
 
 impl SourceProblem {
-    fn transport(message: impl Into<String>) -> Self {
+    pub(super) fn transport(message: impl Into<String>) -> Self {
         Self {
             class: FailureClass::Transport,
             message: message.into(),
         }
     }
 
-    fn policy(message: impl Into<String>) -> Self {
+    pub(super) fn policy(message: impl Into<String>) -> Self {
         Self {
             class: FailureClass::Policy,
             message: message.into(),
@@ -257,7 +259,7 @@ impl serde::Serialize for SourceProblem {
     }
 }
 
-enum Source {
+pub(super) enum Source {
     /// No such source (or no file in it): it has no opinion.
     Absent,
     Text(String),
@@ -377,6 +379,11 @@ fn gh_api(gh: &Gh, host: &str, path: &str, raw: bool) -> Result<std::process::Ou
 /// the file only means "absent" if the repository itself is readable (a token without access
 /// also answers 404); every other failure is unreadable, hence "required".
 fn read_base(base: &Base) -> Source {
+    read_base_file(base, ".autospec/autospec.yml", "default branch config")
+}
+
+/// One file of the default branch as the forge serves it NOW; `what` names it in problems.
+pub(super) fn read_base_file(base: &Base, path: &str, what: &str) -> Source {
     let (host, owner, name, gh) = match base {
         Base::None => return Source::Absent,
         // `Base::Unavailable` is already classified by `base_for`; carry it.
@@ -388,12 +395,12 @@ fn read_base(base: &Base) -> Source {
             gh,
         } => (host, owner, name, gh),
     };
-    let file = format!("repos/{owner}/{name}/contents/.autospec/autospec.yml");
+    let file = format!("repos/{owner}/{name}/contents/{path}");
     let out = match gh_api(gh, host, &file, true) {
         Ok(out) => out,
         // `gh_api` fails only when the process could not be run, which is a
         // transport failure by construction.
-        Err(e) => return Source::Unreadable(SourceProblem::transport(format!("default branch config: {e}"))),
+        Err(e) => return Source::Unreadable(SourceProblem::transport(format!("{what}: {e}"))),
     };
     if out.status.success() {
         return Source::Text(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -414,12 +421,12 @@ fn read_base(base: &Base) -> Source {
             // readable, so absence cannot be established. Nothing about the
             // answer is retryable: the repository is not readable, full stop.
             _ => Source::Unreadable(SourceProblem::policy(format!(
-                "default branch config: {owner}/{name} is not readable from the forge"
+                "{what}: {owner}/{name} is not readable from the forge"
             ))),
         };
     }
     Source::Unreadable(SourceProblem::transport(format!(
-        "default branch config of {owner}/{name}: {}",
+        "{what} of {owner}/{name}: {}",
         stderr.trim()
     )))
 }
@@ -668,6 +675,9 @@ pub struct VerifyArgs {
     /// The merge path: no stated policy means required, a required quorum must be attested
     /// (or confirmed live by Herdr), and the live head is always read and returned.
     pub strict: bool,
+    /// The caller can only merge the head itself (it has no auto-merge path), so a
+    /// repository whose merge strategy is `auto` is refused rather than merged around.
+    pub direct_only: bool,
     pub gh: Gh,
 }
 
@@ -678,6 +688,21 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
     let trusted = trusted(&root, args.operator_config.as_deref(), &base);
     let required = args.force_required || trusted.required || (args.strict && !trusted.stated);
     let mut reasons: Vec<SourceProblem> = trusted.problems.clone();
+    // Whether the repository is enrolled in the herdr review/merge pipeline decides HOW a
+    // verified head may be merged, so it is read from the same trusted place as the policy.
+    // Only the merge path asks: a report check that merges nothing has no strategy to pick.
+    let pipeline = if args.strict {
+        herdr_pipeline::read(&base)
+    } else {
+        herdr_pipeline::Pipeline::Absent
+    };
+    if let Some(problem) = pipeline.problem() {
+        if !reasons.iter().any(|r| r.covers(problem)) {
+            reasons.push(problem.clone());
+        }
+    } else if args.direct_only && pipeline.strategy() == MergeStrategy::AutoMerge {
+        reasons.push(SourceProblem::policy(herdr_pipeline::DIRECT_ONLY_REFUSAL));
+    }
     if args.strict && !trusted.stated && trusted.problems.is_empty() {
         // No source stated a policy. That is the operator's to fix, not a
         // transport failure a retry would clear.
@@ -930,6 +955,7 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
         ok,
         serde_json::json!({"ok": ok, "required": required, "origin": origin, "live": live,
             "live_head": live_head, "merge_head": merge_head, "report_head": report_head, "retry": retry,
+            "herdr_pipeline": pipeline.label(), "merge_strategy": pipeline.strategy().as_str(),
             "reasons": reasons, "warnings": warnings}),
     )
 }
@@ -1089,7 +1115,7 @@ pub fn executor_gate(
     head: &str,
     operator_config: Option<&Path>,
     gh: Gh,
-) -> Result<(), GateError> {
+) -> Result<MergeStrategy, GateError> {
     let (ok, body) = verify(&VerifyArgs {
         root: root.to_path_buf(),
         report: None,
@@ -1101,10 +1127,14 @@ pub fn executor_gate(
         operator_config: operator_config.map(Path::to_path_buf),
         scratch: None,
         strict: true,
+        // the executor arms auto-merge itself when the strategy says so
+        direct_only: false,
         gh,
     });
     if ok {
-        Ok(())
+        // `verify` wrote the field from the enum; an unknown value cannot occur, and if it
+        // ever did the answer is the strategy that cannot bypass a required check.
+        Ok(MergeStrategy::parse(body["merge_strategy"].as_str().unwrap_or("")).unwrap_or(MergeStrategy::AutoMerge))
     } else if body["retry"] == true {
         Err(GateError::Unavailable(body["reasons"].to_string()))
     } else {

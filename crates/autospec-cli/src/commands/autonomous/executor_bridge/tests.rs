@@ -17,6 +17,7 @@ mod attempt_generation;
 #[cfg(target_os = "linux")]
 mod attempt_retirement;
 mod base_merge;
+mod herdr_pipeline_merge;
 #[cfg(target_os = "linux")]
 mod branch_predecessor;
 #[cfg(target_os = "linux")]

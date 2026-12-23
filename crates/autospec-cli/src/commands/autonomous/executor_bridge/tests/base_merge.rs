@@ -107,7 +107,7 @@ fn autonomous_executor_bridge_merge_failure_resumes_from_accepted_evidence() {
                else printf '%s\\n' '{{\"number\":17,\"state\":\"OPEN\",\"isDraft\":false,\"headRefOid\":\"{head}\",\"baseRefName\":\"main\",\"mergeCommit\":null,\"body\":{body}}}'; fi\n\
                exit 0\n\
              fi\n\
-             if [ \"$1\" = 'api' ]; then exit 0; fi\n\
+             if [ \"$1\" = 'api' ]; then case \"$*\" in *contents/.herdr/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; esac; exit 0; fi\n\
              if [ \"$1 $2\" = 'pr merge' ]; then\n\
                case \" $* \" in *\" --match-head-commit {head} \"*) ;; *) exit 74 ;; esac\n\
                if [ -e \"$FAIL_ONCE\" ]; then rm \"$FAIL_ONCE\"; exit 73; fi\n\
@@ -536,6 +536,29 @@ fn quorum_case(
     std::path::PathBuf,
     bridge::BridgePhase,
 ) {
+    let api = if gh_api_fails {
+        "echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1"
+    } else {
+        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1"
+    };
+    let (result, merged, phase, _asked) = quorum_case_with_forge(name, live_head, operator, api);
+    (result, merged, phase)
+}
+
+/// `api` is the shell the stand-in `gh` runs for every `gh api ...` call. The last element is
+/// the arguments of the merge call when one was made, read before the fixture is removed, so
+/// a test can see HOW the merge was asked for.
+pub(super) fn quorum_case_with_forge(
+    name: &str,
+    live_head: Option<&str>,
+    operator: Option<&str>,
+    api: &str,
+) -> (
+    Result<String, bridge::BridgeRunFailure>,
+    std::path::PathBuf,
+    bridge::BridgePhase,
+    Option<String>,
+) {
     let (fixture, mut state, _snapshot, _) = implementation_proof_fixture(name);
     commit_implementation(&state);
     let head = git_stdout(&state.identity.worktree, &["rev-parse", "HEAD"]);
@@ -562,11 +585,6 @@ fn quorum_case(
     let live = live_head.unwrap_or(&head).to_string();
     let merged = fixture.root.join("merged");
     let gh = fixture.root.join("gh-quorum");
-    let api = if gh_api_fails {
-        "echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1"
-    } else {
-        "echo 'gh: Not Found (HTTP 404)' >&2; exit 1"
-    };
     write_executable(
         &gh,
         &format!(
@@ -577,7 +595,7 @@ fn quorum_case(
                exit 0\n\
              fi\n\
              if [ \"$1\" = 'api' ]; then {api}; fi\n\
-             if [ \"$1 $2\" = 'pr merge' ]; then touch \"$MERGED\"; exit 0; fi\n\
+             if [ \"$1 $2\" = 'pr merge' ]; then printf '%s\\n' \"$*\" > \"$MERGED\"; exit 0; fi\n\
              exit 64\n"
         ),
     );
@@ -601,7 +619,8 @@ fn quorum_case(
         || Ok(bridge::BridgeClaimOwnership::Refreshed { ttl_seconds: 60 }),
         || Ok(()),
     );
-    (result, merged, state.phase)
+    let asked = fs::read_to_string(&merged).ok();
+    (result, merged, state.phase, asked)
 }
 
 #[cfg(unix)]
