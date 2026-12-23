@@ -1779,6 +1779,7 @@ for skill in $SKILLS_TO_RUN; do
         #   codex:    skills/<skill>/SKILL.md            (from SKILL.md)
         #             prompts/<skill>.md                 (from codex/prompt.md)
         #   opencode: agent/<skill>.md                   (from opencode/agent.md)
+        #   pi:       <PI_SKILLS_DIR>/<skill>/SKILL.md   (from SKILL.md; omitted until #4615)
         # Without this, codex prompts/ and opencode agent/ copies shipped the
         # literal <!-- autospec-block:startup-self-update --> marker unexpanded,
         # silently dropping self-update on 2 of 3 harnesses.
@@ -1797,9 +1798,8 @@ for skill in $SKILLS_TO_RUN; do
             # records (bash 3.2-safe; no arrays of arrays).
             _pairs=""
             case "$harness" in
-                claude)
-                    _pairs="$_skill_src_dir/SKILL.md|$_claude_dir/skills/$skill/SKILL.md"
-                    ;;
+                claude) _pairs="$_skill_src_dir/SKILL.md|$_claude_dir/skills/$skill/SKILL.md" ;;
+                pi) _pairs="$_skill_src_dir/SKILL.md|${PI_SKILLS_DIR:-$HOME/.agents/skills}/$skill/SKILL.md" ;;
                 codex)
                     _pairs="$_skill_src_dir/SKILL.md|$_codex_dir/skills/$skill/SKILL.md
 $_skill_src_dir/codex/prompt.md|$_codex_dir/prompts/$skill.md"
