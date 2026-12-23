@@ -18,8 +18,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Trees `install.sh` reads from its own directory.
 const COPIED_TREES: &[&str] = &["templates", "scripts", "config", "schemas"];
-/// One real skill is enough to exercise every per-harness install path.
-const COPIED_SKILLS: &[&str] = &["autospec", "autospec-shared"];
+/// One real skill is enough to exercise every per-harness install path;
+/// `autospec-run` is here for the runtime scripts the root installer ships
+/// from it.
+const COPIED_SKILLS: &[&str] = &["autospec", "autospec-shared", "autospec-run"];
 /// Commands the installer requires but that a build host may lack. The stubs
 /// go LAST on `PATH`, so a real one always wins.
 const STUBBED_TOOLS: &[&str] = &[

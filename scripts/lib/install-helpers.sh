@@ -59,6 +59,26 @@ merge_marked_block() {
     return 1
 }
 
+# Publish <src> at <dest> by rename, so <dest> becomes a NEW inode. A plain `cp`
+# over an existing file rewrites its inode in place, and a shell that is still
+# interpreting the old file then resumes at a stale byte offset in the new one:
+# the startup self-update died that way after every successful install (#4616).
+# Usage: replace_file <src> <dest>
+replace_file() {
+    cp "$1" "$2.new.$$" && mv -f "$2.new.$$" "$2" && return 0
+    rm -f "$2.new.$$"
+    return 1
+}
+
+# replace_file for every regular file under <src-dir>, creating directories.
+# Usage: replace_tree <src-dir> <dest-dir>
+replace_tree() {
+    find "$1" -type f | while IFS= read -r _rt_src; do
+        _rt_dest="$2/${_rt_src#"$1"/}"
+        mkdir -p "${_rt_dest%/*}" && replace_file "$_rt_src" "$_rt_dest" || exit 1
+    done
+}
+
 # Check if a command exists on PATH.
 # Usage: command_present <name>
 command_present() {

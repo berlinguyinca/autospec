@@ -1424,9 +1424,9 @@ copy_shared_scripts() {
     fi
 
     mkdir -p "$autospec_scripts_dir"
-    # Use cp -R with a trailing /. to copy contents (not the directory itself).
+    # Publish each file by rename, never by rewriting it in place (#4616).
     # Then restore executable bits for all .sh and .mjs files.
-    cp -R "$shared_scripts_src/." "$autospec_scripts_dir/"
+    replace_tree "$shared_scripts_src" "$autospec_scripts_dir"
     # Restore +x on shell scripts and mjs files (cp may strip bits on some platforms).
     # -maxdepth 3 covers nested helper dirs (e.g. gen-docs/architecture.mjs) once they
     # land under $autospec_scripts_dir/<subdir>/<file>.
@@ -1461,7 +1461,7 @@ copy_repo_scripts() {
     for ext in sh mjs ps1 py yml; do
         for f in "$repo_scripts_src"/*."$ext"; do
             [ -e "$f" ] || continue
-            cp "$f" "$autospec_scripts_dir/"
+            replace_file "$f" "$autospec_scripts_dir/${f##*/}"
         done
     done
     # Explicitly remove retired runtime authority on update. A glob copy alone
@@ -1567,7 +1567,7 @@ skills/autospec-doc/scripts/verify-examples.mjs"
             # Create the dest's parent so subdir destinations (e.g. lib/color.mjs, the
             # harmonize ./lib import) land correctly regardless of prior steps.
             mkdir -p "$(dirname "$dest")"
-            cp "$src" "$dest"
+            replace_file "$src" "$dest"
             case "$dest" in
                 *.sh|*.mjs) chmod +x "$dest" ;;
             esac
@@ -1585,7 +1585,7 @@ skills/autospec-doc/scripts/verify-examples.mjs"
         src="$REPO_ROOT/$src_rel"
         dest="$autospec_doc_dest/$(basename "$src_rel")"
         if [ -f "$src" ]; then
-            cp "$src" "$dest"
+            replace_file "$src" "$dest"
             chmod +x "$dest"
         else
             warn "copy_runtime_skill_scripts: source not found: $src (skipping)"
@@ -1597,7 +1597,7 @@ skills/autospec-doc/scripts/verify-examples.mjs"
     shared_scripts_mirror="$(dirname "$autospec_scripts_dir")/skills/autospec-shared/scripts"
     if [ -d "$shared_scripts_src" ]; then
         mkdir -p "$shared_scripts_mirror"
-        cp -R "$shared_scripts_src/." "$shared_scripts_mirror/"
+        replace_tree "$shared_scripts_src" "$shared_scripts_mirror"
         find "$shared_scripts_mirror" -maxdepth 3 \( -name '*.sh' -o -name '*.mjs' \) -exec chmod +x {} \;
     else
         warn "copy_runtime_skill_scripts: $shared_scripts_src not found; autospec-doc shared imports may fail"
@@ -1700,7 +1700,7 @@ copy_runtime_subdirs() {
     for _lib in $runtime_libs; do
         _src="$REPO_ROOT/scripts/lib/$_lib"
         if [ -f "$_src" ]; then
-            cp "$_src" "$autospec_scripts_dir/lib/$_lib"
+            replace_file "$_src" "$autospec_scripts_dir/lib/$_lib"
             chmod +x "$autospec_scripts_dir/lib/$_lib"
         else
             warn "copy_runtime_subdirs: runtime lib not found: $_src (skipping)"
@@ -1713,7 +1713,7 @@ copy_runtime_subdirs() {
 
     if [ -d "$REPO_ROOT/scripts/explore-research" ]; then
         mkdir -p "$autospec_scripts_dir/explore-research"
-        cp -R "$REPO_ROOT/scripts/explore-research/." "$autospec_scripts_dir/explore-research/"
+        replace_tree "$REPO_ROOT/scripts/explore-research" "$autospec_scripts_dir/explore-research"
         find "$autospec_scripts_dir/explore-research" -maxdepth 1 -name '*.sh' -exec chmod +x {} \;
     else
         warn "copy_runtime_subdirs: $REPO_ROOT/scripts/explore-research not found; skipping"
