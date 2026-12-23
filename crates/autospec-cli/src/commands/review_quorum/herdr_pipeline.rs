@@ -19,7 +19,8 @@
 
 use yaml_edit::Document;
 
-use super::gate::{read_base_file, Base, Source, SourceProblem};
+use super::base_file;
+use super::gate::{Base, Source, SourceProblem};
 use super::herdr;
 
 pub const PIPELINE_FILE: &str = ".herdr/pipeline.yaml";
@@ -54,6 +55,19 @@ impl MergeStrategy {
 
     /// The merge flag that selects this strategy. The two are mutually exclusive in `gh`, so
     /// a merge site passes exactly this one.
+    /// The strategy a gate report names. `verify` writes the field from this enum, so an
+    /// unknown value cannot occur; if it ever did, the answer is the strategy that cannot
+    /// bypass a required check.
+    pub fn of_report(body: &serde_json::Value) -> Self {
+        Self::parse(body["merge_strategy"].as_str().unwrap_or("")).unwrap_or(Self::AutoMerge)
+    }
+
+    /// A merge command that succeeded has only ARMED the merge: the pull request stays open
+    /// until its required checks finish, which is the expected state and not an invariant.
+    pub fn waits_for_checks(self) -> bool {
+        self == Self::AutoMerge
+    }
+
     pub fn gh_flag(self) -> &'static str {
         match self {
             Self::Direct => "--admin",
@@ -156,6 +170,29 @@ pub fn parse_mode(text: &str) -> Result<Mode, String> {
     }
 }
 
+/// The pipeline as the merge path sees it, with anything that must stop the merge added to
+/// `reasons`. Whether the repository is enrolled decides HOW a verified head may merge, so it
+/// is read from the same trusted place as the policy. Only the merge path (`strict`) asks: a
+/// report check that merges nothing has no strategy to pick. `direct_only` is a caller that
+/// can only merge the head itself; where the strategy is `auto` it is refused rather than
+/// allowed to merge around the required checks.
+pub fn judge(
+    strict: bool,
+    direct_only: bool,
+    base: &Base,
+    reasons: &mut Vec<SourceProblem>,
+) -> Pipeline {
+    let pipeline = if strict { read(base) } else { Pipeline::Absent };
+    if let Some(problem) = pipeline.problem() {
+        if !reasons.iter().any(|r| r.covers(problem)) {
+            reasons.push(problem.clone());
+        }
+    } else if direct_only && pipeline.strategy() == MergeStrategy::AutoMerge {
+        reasons.push(SourceProblem::policy(DIRECT_ONLY_REFUSAL));
+    }
+    pipeline
+}
+
 /// The default branch's pipeline file, fetched fresh from the forge.
 pub fn read(base: &Base) -> Pipeline {
     match base {
@@ -164,7 +201,7 @@ pub fn read(base: &Base) -> Pipeline {
         Base::None | Base::Unavailable(_) => return Pipeline::Absent,
         Base::Forge { .. } => {}
     }
-    match read_base_file(base, PIPELINE_FILE, WHAT) {
+    match base_file::read(base, PIPELINE_FILE, WHAT) {
         Source::Absent => Pipeline::Absent,
         Source::Unreadable(problem) => Pipeline::Unreadable(problem),
         Source::Text(text) => match parse_mode(&text) {

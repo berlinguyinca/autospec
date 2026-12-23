@@ -427,8 +427,7 @@ impl Gate {
   if [ -f {d}/api_fail ]; then echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; fi
   if [ -f {d}/api_noise ]; then echo "gh: HTTP 500 (request id 4041-404)" >&2; exit 1; fi
   if [ -f {d}/base.yml ]; then cat {d}/base.yml; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi;;
-*"api "*"contents/.herdr/pipeline.yaml"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
-*"api "*) if [ -f {d}/repo_fail ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; echo '{{}}';;
+*"api "*) if [ -f {d}/repo_fail ] || case "$*" in *contents/.herdr/*) true;; *) false;; esac; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; echo '{{}}';;
 *"pr view"*"--json files"*) echo README.md;;
 *"pr view"*"--json headRefOid --jq"*) sed -n 's/.*"headRefOid":"\([0-9a-f]*\)".*/\1/p' {d}/live.json;;
 *"pr view"*"headRefOid,url"*) if [ -f {d}/pr_fail ]; then echo "gh: HTTP 502" >&2; exit 1; fi; cat {d}/live.json; if [ -f {d}/moved.json ]; then cp {d}/moved.json {d}/live.json; fi;;

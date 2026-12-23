@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub(crate) mod gate;
+mod base_file;
 mod herdr;
 mod herdr_pipeline;
 

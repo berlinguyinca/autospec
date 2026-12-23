@@ -100,6 +100,7 @@ pub(super) use support_base::TEST_ENVIRONMENT;
 mod support_harness_env;
 pub(super) mod support_invocation;
 mod support_launch;
+mod support_quorum;
 mod support_review;
 mod support_shim;
 mod sync_integration;

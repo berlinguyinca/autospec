@@ -4,7 +4,7 @@
 // the only merger, so the executor must ask for native auto-merge and must not report the
 // pull request merged while its required checks are still running.
 
-use super::base_merge::quorum_case_with_forge;
+use super::support_quorum::quorum_case_with_forge;
 use crate::commands::autonomous::executor_bridge as bridge;
 
 const OPT_OUT: &str = "review_quorum:\n  required: false\n";

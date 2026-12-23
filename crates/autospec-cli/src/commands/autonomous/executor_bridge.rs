@@ -13948,8 +13948,6 @@ where
         ));
     }
     // T16: the review-quorum gate (fail closed) runs against the exact head this merge pins.
-    // It also says HOW the head may merge: a repository enrolled in the herdr pipeline at
-    // `mode: on` merges through native auto-merge, never through an admin merge.
     let strategy = crate::commands::review_quorum::gate::executor_gate(
         &state.identity.repository_path,
         &state.identity.repository,
@@ -13991,25 +13989,14 @@ where
         .output()
         .map_err(|error| {
             BridgeRunFailure::transient(format!(
-                "{} squash merge executor pull request: {error}",
-                strategy.as_str()
+                "squash merge executor pull request: {error}"
             ))
         })?;
     let after = observe_pull_request(state, adapter)?;
     observed_pull_request_body_matches(&after, state)?;
     let merge_oid = match parse_observed_merge(&after, pull_request, &head_oid, &base) {
         Ok(merge_oid) => merge_oid,
-        // Auto-merge armed and the required checks have not finished: the pull request is
-        // not merged YET. That is the expected state, so it is retried, not an invariant.
-        Err(error)
-            if output.status.success()
-                && strategy == crate::commands::review_quorum::gate::MergeStrategy::AutoMerge =>
-        {
-            return Err(BridgeRunFailure::transient(format!(
-                "auto-merge is armed for the executor pull request and its required checks have not merged it yet ({error})"
-            )))
-        }
-        Err(error) if !output.status.success() => {
+        Err(error) if !output.status.success() || strategy.waits_for_checks() => {
             return Err(BridgeRunFailure::transient(format!(
                 "executor merge was not observed ({error}); command: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
