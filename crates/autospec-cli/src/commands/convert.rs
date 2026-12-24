@@ -1472,9 +1472,8 @@ fn classify_apply(already_delivered: bool, output: &str, rc: Option<i32>) -> App
 /// True when the worktree already carries the patch's changes.
 ///
 /// `git apply --reverse --check` applies the patch backwards against the tree;
-/// it succeeds exactly when the tree is in the patch's post-image, so it is
-/// only meaningful before the patch is applied. Any check failure reads as
-/// *not delivered* — fail-closed, so the patch goes on to the gate.
+/// it succeeds exactly when the tree is in the patch's post-image, so run it
+/// before the apply. A failed check reads as *not delivered* (fail-closed).
 fn base_carries_patch(worktree: &std::path::Path, patch_path: &std::path::Path) -> bool {
     match run_capture_in(
         worktree,
