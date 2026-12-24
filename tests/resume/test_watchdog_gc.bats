@@ -97,51 +97,50 @@ teardown() { [ -z "${TEST_TMP:-}" ] || gc_teardown; }
 # ── PR decision for an OPEN, active issue ────────────────────────────────────
 # gh's real answers for real PRs feed the real production functions.
 
-pr_line() { # branch -> the watchdog's real PR lookup against real GitHub
-    require_real_gh
+pr_line() { # branch -> the real PR lookup against real GitHub; callers require_real_gh first
     . "$ROOT/scripts/autospec-timeout.sh"
     load_watchdog_fn _gc_pr_line
     REPO_ARGS="--repo $REAL_REPO" WATCHDOG_GC_GH_TIMEOUT_SECS=60 _gc_pr_line "$PWD" "$1"
 }
 
 @test "real gh: a MERGED PR is reported with its head oid" {
-    [ "$(pr_line "$MERGED_PR_BRANCH")" = "MERGED $MERGED_PR_OID" ]
+    require_real_gh; [ "$(pr_line "$MERGED_PR_BRANCH")" = "MERGED $MERGED_PR_OID" ]
 }
 
 @test "real gh: a CLOSED PR is reported with its head oid" {
-    [ "$(pr_line "$CLOSED_PR_BRANCH")" = "CLOSED $CLOSED_PR_OID" ]
+    require_real_gh; [ "$(pr_line "$CLOSED_PR_BRANCH")" = "CLOSED $CLOSED_PR_OID" ]
 }
 
 @test "real gh: a branch without a PR yields no PR line" {
-    [ -z "$(tr -d ' ' <<<"$(pr_line "no-such-branch-$$")")" ]
+    require_real_gh; [ -z "$(tr -d ' ' <<<"$(pr_line "no-such-branch-$$")")" ]
 }
 
 @test "decision: MERGED at the worktree HEAD releases an active issue" {
-    load_watchdog_fn _gc_pr_decision
+    require_real_gh; load_watchdog_fn _gc_pr_decision
     WATCHDOG_GC_PR_CLOSED_GRACE_SECS=3600
     _gc_pr_decision "$(pr_line "$MERGED_PR_BRANCH")" "$MERGED_PR_OID" 0
 }
 
 @test "decision: CLOSED at HEAD is kept within the grace period" {
-    load_watchdog_fn _gc_pr_decision
+    require_real_gh; load_watchdog_fn _gc_pr_decision
     WATCHDOG_GC_PR_CLOSED_GRACE_SECS=3600
     ! _gc_pr_decision "$(pr_line "$CLOSED_PR_BRANCH")" "$CLOSED_PR_OID" 10
 }
 
 @test "decision: CLOSED at HEAD is released after the grace period" {
-    load_watchdog_fn _gc_pr_decision
+    require_real_gh; load_watchdog_fn _gc_pr_decision
     WATCHDOG_GC_PR_CLOSED_GRACE_SECS=3600
     _gc_pr_decision "$(pr_line "$CLOSED_PR_BRANCH")" "$CLOSED_PR_OID" 7200
 }
 
 @test "decision: a PR for a different HEAD keeps the worktree" {
-    load_watchdog_fn _gc_pr_decision
+    require_real_gh; load_watchdog_fn _gc_pr_decision
     WATCHDOG_GC_PR_CLOSED_GRACE_SECS=0
     ! _gc_pr_decision "$(pr_line "$CLOSED_PR_BRANCH")" "0000000000000000000000000000000000000000" 9999
 }
 
 @test "decision: no PR keeps the worktree" {
-    load_watchdog_fn _gc_pr_decision
+    require_real_gh; load_watchdog_fn _gc_pr_decision
     WATCHDOG_GC_PR_CLOSED_GRACE_SECS=0
     ! _gc_pr_decision "$(pr_line "no-such-branch-$$")" "$MERGED_PR_OID" 9999
 }

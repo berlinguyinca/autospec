@@ -1242,7 +1242,7 @@ tests/resolve-spec-supersession.bats 124
 tests/resume/test_resume_scan.bats 478
 tests/resume/test_run_registry.bats 103
 tests/resume/test_supervisor.bats 245
-tests/resume/test_watchdog_gc.bats 128
+tests/resume/test_watchdog_gc.bats 127
 tests/reuse-lens/test_interrogation_ledger.bats 197
 tests/reviewer/test_reuse_lens.bats 246
 tests/route-decide-allowlist.bats 141
