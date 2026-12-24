@@ -574,13 +574,12 @@ fn run_commands(
 ) -> CheckResult {
     let mut results = Vec::new();
     for command in commands {
-        let mut result = command.execute_in(id, required, root);
-        if result.is_failure() {
-            result.failure = Some(command.failure_line(&result));
-            results.push(result);
+        let result = command.execute_named(id, required, root);
+        let failed = result.is_failure();
+        results.push(result);
+        if failed {
             break;
         }
-        results.push(result);
     }
     aggregate(id, required, results)
 }

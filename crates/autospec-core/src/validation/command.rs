@@ -212,13 +212,18 @@ impl ToolCommand {
             .join(" ")
     }
 
-    /// Why this command failed, naming it: one check may run dozens of commands.
-    pub(super) fn failure_line(&self, result: &CheckResult) -> String {
-        let reason = result.failure.as_deref().unwrap_or("no output");
-        let exit = result
-            .exit_code
-            .map_or("signal".into(), |code| code.to_string());
-        format!("{} (exit {exit}): {reason}", self.display())
+    /// Runs like `execute_in`, naming the command in a failure: one check may run
+    /// dozens of commands.
+    pub(super) fn execute_named(&self, id: &str, required: bool, root: &Path) -> CheckResult {
+        let mut result = self.execute_in(id, required, root);
+        if result.is_failure() {
+            let reason = result.failure.as_deref().unwrap_or("no output");
+            let exit = result
+                .exit_code
+                .map_or("signal".into(), |code| code.to_string());
+            result.failure = Some(format!("{} (exit {exit}): {reason}", self.display()));
+        }
+        result
     }
 }
 
