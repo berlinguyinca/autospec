@@ -134,7 +134,7 @@ is_shipped() {
   helpers="$BATS_TEST_TMPDIR/copy-repo-scripts.sh"
   install_prefix="$BATS_TEST_TMPDIR/empty-prefix"
   {
-    printf 'DRY_RUN=0\n'
+    cat "$REPO_ROOT/scripts/lib/install-helpers.sh" && printf 'DRY_RUN=0\n'
     printf 'info() { :; }\n'
     printf 'warn() { printf "warn: %%s\\n" "$*" >&2; }\n'
     awk '

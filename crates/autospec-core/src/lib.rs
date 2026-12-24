@@ -87,6 +87,7 @@ pub mod gate_serialization;
 pub mod gate_verdict;
 pub mod grading;
 pub mod graph;
+pub mod green_stage_evidence;
 pub mod growth;
 pub mod incident;
 pub mod guard_extraction;

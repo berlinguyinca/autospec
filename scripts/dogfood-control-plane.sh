@@ -70,7 +70,7 @@ owner="berlinguyinca"
 governance_repo="autospec-governance"
 observatory_repo="autospec-observatory"
 repository_id="berlinguyinca/autospec"
-worker_id="${AUTOSPEC_WORKER_ID:-dogfood-$USER-$$}"
+worker_id="${AUTOSPEC_WORKER_ID:-dogfood-$(id -un)-$$}"
 observatory_url="${AUTOSPEC_OBSERVATORY_URL:-}"
 
 while [ "$#" -gt 0 ]; do

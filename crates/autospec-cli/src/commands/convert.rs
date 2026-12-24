@@ -69,11 +69,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use autospec_core::conversion_gate::{test_count_contradiction, tests_added_by_patch};
+use autospec_core::conversion_gate::tests_added_by_patch;
 use autospec_core::conversion_own_tests::{added_test_names, own_test_failure_reason};
 use autospec_core::conversion_pass::{select_fresh, Attempt, PassOutcome, PatchCandidate};
 use autospec_core::failure_attribution::attribute;
 use autospec_core::gate_registry;
+use autospec_core::green_stage_evidence::green_stage_hold;
 use autospec_core::hold_memo::{re_gate, HoldRecord};
 use autospec_core::prefilter_scope::derive_prefilter_scope;
 use autospec_core::unfed_pass::PassCounters;
@@ -1203,6 +1204,8 @@ mod conflict;
 mod delivered;
 mod gate;
 mod invalidated;
+#[cfg(test)]
+mod zero_tests_gate;
 
 use gate::{
     announce_placement, classify_stage_failure, gate_placement, report_base_broken, run_cargo,
@@ -1469,9 +1472,8 @@ fn classify_apply(already_delivered: bool, output: &str, rc: Option<i32>) -> App
 /// True when the worktree already carries the patch's changes.
 ///
 /// `git apply --reverse --check` applies the patch backwards against the tree;
-/// it succeeds exactly when the tree is in the patch's post-image. Any check
-/// failure reads as *not delivered* — fail-closed, so the patch goes on to the
-/// gate, which measures it the usual way.
+/// it succeeds exactly when the tree is in the patch's post-image, so run it
+/// before the apply. A failed check reads as *not delivered* (fail-closed).
 fn base_carries_patch(worktree: &std::path::Path, patch_path: &std::path::Path) -> bool {
     match run_capture_in(
         worktree,
@@ -1584,18 +1586,11 @@ fn run_gate(
             return classify_stage_failure(worktree, &stage, text);
         }
 
-        // Green stages are not yet a pass: the unchanged-count contradiction
-        // (issue #4532). `baseline_tests` is `Some` exactly when the patch adds
-        // test functions and the baseline was measured.
-        if let Some(baseline) = baseline_tests {
-            let aggregate = parse_test_run(&text);
-            let post = aggregate.passed.saturating_add(aggregate.failed);
-            if let Some(contradiction) = test_count_contradiction(tests_added, baseline, post) {
-                return GateResult::Contradiction(format!(
-                    "gate failed: {contradiction} (gate scope: {})",
-                    packages.join(" ")
-                ));
-            }
+        // Green stages are not yet a pass: a scope that ran no test measured
+        // nothing (#4105), and an unchanged count contradicts a patch that adds
+        // tests (#4532; `baseline_tests` is `Some` exactly for such a patch).
+        if let Some(reason) = green_stage_hold(&text, packages, tests_added, baseline_tests) {
+            return GateResult::Contradiction(reason);
         }
     }
     GateResult::Pass
@@ -1945,6 +1940,11 @@ diff --git a/crates/autospec-cli/src/b.rs b/crates/autospec-cli/src/b.rs
             ),
             ApplyLifecycle::Conflict
         );
+        // Delivered wins over a clean apply: the base already had the change.
+        assert_eq!(
+            classify_apply(true, "Applied patch to crates/x.rs cleanly.", Some(0)),
+            ApplyLifecycle::AlreadyDelivered
+        );
         // An unrecognized failure fails closed as a conflict (hold), never as
         // applied.
         assert_eq!(
@@ -1977,8 +1977,8 @@ diff --git a/crates/autospec-cli/src/b.rs b/crates/autospec-cli/src/b.rs
             ApplyLifecycle::Conflict
         );
         // "already applied": never printed. The delivered state is asked of
-        // git, not read from prose — and with an absent worktree the answer is
-        // "not delivered", so this is Applied, exactly as before.
+        // git, not read from prose — and with the base not carrying the patch
+        // the answer is "not delivered", so this is Applied, exactly as before.
         assert_eq!(
             classify_apply(false, "no changes -- patch already applied", Some(0)),
             ApplyLifecycle::Applied

@@ -322,7 +322,12 @@ scripts/lib/autospec-process-wait.sh 146
 scripts/lib/autospec-status-accountability.sh 106
 scripts/lib/explore-internet-safety.sh 156
 scripts/lib/extract-matchers.sh 171
-scripts/lib/install-helpers.sh 69
+# Deliberate raise (issue #4616): +18 for replace_file / replace_tree, which
+# publish an installed script by rename instead of rewriting its inode under a
+# shell that is still interpreting it. This cannot be Rust: the installer runs
+# before the binary it builds exists. install.sh itself stays at its entry --
+# its copy sites call the helpers one-for-one.
+scripts/lib/install-helpers.sh 87
 scripts/lib/install-operator-wrappers.sh 111
 scripts/lib/lint-reuse-lens.sh 170
 scripts/lib/lint-unwired-pub.sh 141

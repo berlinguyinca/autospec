@@ -79,6 +79,8 @@ fn supported_host_admission_helper() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let sequence = DIRECT_TRANSACTION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repository = format!("owner/portable-admission-{}-{sequence}", std::process::id());
+    // The executor scope this admission provisions is removed on every exit path (#4148).
+    let _scratch = super::super::tests::scratch_guard::ScopeGuard::for_repository(&repository);
     let temporary_root = std::env::temp_dir();
     // Keep the spelling accepted by external tools on Windows. Canonicalization adds a
     // verbatim (`\\?\`) prefix that Git rejects, while Unix needs canonicalization to

@@ -430,8 +430,8 @@ EOF
 
 @test "install.sh: copy_repo_scripts ships classify-language.sh executable" {
   DEST="$(mktemp -d)/.autospec/scripts"
-  info() { :; }
-  warn() { :; }
+  . "$REPO_ROOT/scripts/lib/install-helpers.sh"
+  info() { :; }; warn() { :; }
   eval "$(sed -n '/^copy_repo_scripts() {/,/^}/p' "$REPO_ROOT/install.sh")"
   REPO_ROOT="$REPO_ROOT" DRY_RUN=0 AUTOSPEC_SCRIPTS_DIR="$DEST" copy_repo_scripts
   [ -x "$DEST/classify-language.sh" ]

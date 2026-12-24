@@ -396,7 +396,7 @@ EOF
     # Only ONE trap ... EXIT registration is allowed (the initial registration of _run_exit_traps).
     # Additional per-step cleanups must go through add_exit_trap().
     local trap_count
-    trap_count=$(grep -c "^trap '" "$SCRIPTS_DIR/gate-stage-e2e.sh" 2>/dev/null || echo 0)
+    trap_count=$(grep -c "^trap '" "$SCRIPTS_DIR/gate-stage-e2e.sh" 2>/dev/null) || trap_count=${trap_count:-0}
     # Exactly 1 bare trap registration (the accumulator setup)
     [ "$trap_count" -eq 1 ]
     # Verify it registers the accumulator function, not a direct rm/cleanup

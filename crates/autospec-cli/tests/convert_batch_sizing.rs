@@ -52,6 +52,9 @@ fn init_fixture_repo(repo: &Path, origin: &Path) -> String {
     .unwrap();
     fs::write(repo.join("src/lib.rs"), "pub mod a;\n").unwrap();
     fs::write(repo.join("src/a.rs"), "pub fn a() -> u32 {\n    1\n}\n").unwrap();
+    // A test the gate can run: a green stage whose scope ran no test is held (#4105).
+    fs::create_dir_all(repo.join("tests")).unwrap();
+    fs::write(repo.join("tests/links.rs"), "#[test]\nfn the_crate_links() {\n    let _ = fixture::a::a();\n}\n").unwrap();
     run_git(repo, &["init", "-q", "-b", "main"]);
     let status = Command::new("git")
         .args(["init", "-q", "--bare", origin.to_str().unwrap()])

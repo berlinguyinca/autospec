@@ -159,9 +159,9 @@ count_list() {
         return
     fi
     if [ -f "$raw" ]; then
-        grep -c '[^[:space:]]' "$raw" 2>/dev/null || echo 0
+        grep -c '[^[:space:]]' "$raw" 2>/dev/null || [ "$?" -eq 1 ] || echo 0
     else
-        echo "$raw" | tr ',' '\n' | grep -c '[^[:space:]]' || echo 0
+        echo "$raw" | tr ',' '\n' | grep -c '[^[:space:]]' || true
     fi
 }
 
