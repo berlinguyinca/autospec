@@ -148,7 +148,7 @@ or the two CIs test different software while both report green.
 | `codex` + `bwrap` | sha256-pinned musl tarball | same |
 | `gitleaks` | sha256-pinned tarball | same |
 | `trivy` | sha256-pinned tarball | same |
-| `semgrep` | **docker image digest** | **not installed — see below** |
+| `semgrep` | Docker image digest | Semgrep 1.173.0 wheel, SHA-256 pinned, installed in a venv |
 | `gh` | preinstalled on the runner | sha256-pinned tarball |
 | `ripgrep` | `sudo apt-get install ripgrep` | sha256-pinned tarball |
 | `yq` | preinstalled on the runner | sha256-pinned tarball |
@@ -251,25 +251,16 @@ statement of what a working checkout needs.
   single largest component of the pipeline's duration, and the first thing to
   change if it needs to come down.
 
-### Not reproduced: `semgrep`
+### Semgrep on the daemonless runner
 
-`build-test` pins semgrep as a **docker image digest**
-(`semgrep/semgrep@sha256:44dd022c…`) and puts a `docker run` wrapper on PATH.
-There is no docker in this image — `ci.def` refuses it deliberately — and a
-container runtime is the only way to run that exact artifact. Two alternatives
-were considered and rejected:
+The Rust tool setup verifies the SHA-256 of the Semgrep 1.173.0 Linux wheel
+before installing it in a dedicated virtual environment. The integration
+suite uses that executable to run the real scanner.
 
-- `pip install semgrep==1.173.0` is a different artifact with no digest pin.
-  Substituting it silently would mean the two CIs scan with different software
-  while both say "semgrep".
-- A shim on PATH satisfying `command -v semgrep` would turn the tests that
-  require it green by fabrication.
-
-`install.sh` declares `AUTOSPEC_EXECUTOR_SCANNERS="gitleaks semgrep trivy
-license-checker"` `readonly`, so the install suites that assert the scanner
-set cannot pass with semgrep absent. What that costs, exactly, is in the issue
-linked from the pull request that added these steps. GitHub Actions keeps
-asserting `build-test`, semgrep included, until it is resolved.
+`build-test` on GitHub pins the same Semgrep version as a Docker image digest.
+The wheel is a different artifact of that version: there is no container
+runtime in this image to run the image with. The wheel's own digest is
+pinned; the packages `pip` resolves for it are not.
 
 ## Not reproduced from TeamCity
 
