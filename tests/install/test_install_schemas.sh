@@ -114,12 +114,6 @@ validator_out=$(
         --repo "$repo_dir" 2>&1 \
     ; true
 )
-validator_rc=$(
-    AUTOSPEC_SCHEMAS_DIR="$bad_schema_dir" \
-    bash "$SCRIPT_DIR/scripts/validate-qa-artifacts.sh" \
-        --repo "$repo_dir" 2>&1 >/dev/null; echo $?
-) || true
-
 # Capture actual exit code
 set +e
 AUTOSPEC_SCHEMAS_DIR="$bad_schema_dir" \
