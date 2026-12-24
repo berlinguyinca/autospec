@@ -1304,6 +1304,10 @@ fn apply_one(
         None
     };
 
+    // Delivered is asked of the base, BEFORE the apply: once `--3way` has
+    // applied the patch the tree carries it by construction, and every clean
+    // patch would read as delivered and skip the gate.
+    let delivered = base_carries_patch(&worktree, patch.path.as_path());
     // Step 3: apply to the branch off current origin/<base>.
     let apply_output = run_capture_in(&worktree, &["apply", "--3way", patch.path.to_str().unwrap_or_default()]);
     let apply_rc = apply_output.as_ref().and_then(|o| o.status.code());
@@ -1312,7 +1316,7 @@ fn apply_one(
         .map(|o| format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
         .unwrap_or_default();
 
-    let mut lifecycle = classify_apply(&worktree, patch.path.as_path(), &apply_stdout, apply_rc);
+    let mut lifecycle = classify_apply(delivered, &apply_stdout, apply_rc);
     // A conflict is a hold only when the pass cannot prove the resolution
     // safe (#4560): every conflicted file the classifier certifies keep-both
     // is merged by the strict parser and re-offered to the gate below — the
@@ -1443,14 +1447,14 @@ enum ApplyLifecycle {
 /// the same primitive `delivered::detect_delivered` already uses: `git apply
 /// --reverse --check` succeeds exactly when the tree carries the patch's
 /// changes. It is a test, not a pattern, so it cannot be fooled by git rewording
-/// a message. `CONFLICT` stays string-matched because it is the one real
-/// signature `--3way` prints, and the resolution pass below needs to know a
-/// conflict happened.
-fn classify_apply(worktree: &std::path::Path, patch_path: &std::path::Path, output: &str, rc: Option<i32>) -> ApplyLifecycle {
-    // Delivered first, and from the exit code rather than from a message:
-    // `--reverse --check` is the test, so a reworded git message cannot turn a
-    // delivered patch into an applied one.
-    if base_carries_patch(worktree, patch_path) {
+/// a message — but it must be run on the base, before the apply: `delivered` is
+/// that answer, taken by the caller. `CONFLICT` stays string-matched because it
+/// is the one real signature `--3way` prints, and the resolution pass needs it.
+fn classify_apply(delivered: bool, output: &str, rc: Option<i32>) -> ApplyLifecycle {
+    // Delivered first, and from a test of the base rather than from a message:
+    // a reworded git message cannot turn a delivered patch into an applied
+    // one, and an applied patch cannot read as delivered.
+    if delivered {
         return ApplyLifecycle::AlreadyDelivered;
     }
     if rc == Some(0) {
@@ -1469,9 +1473,9 @@ fn classify_apply(worktree: &std::path::Path, patch_path: &std::path::Path, outp
 /// True when the worktree already carries the patch's changes.
 ///
 /// `git apply --reverse --check` applies the patch backwards against the tree;
-/// it succeeds exactly when the tree is in the patch's post-image. Any check
-/// failure reads as *not delivered* — fail-closed, so the patch goes on to the
-/// gate, which measures it the usual way.
+/// it succeeds exactly when the tree is in the patch's post-image, so it is
+/// only meaningful before the patch is applied. Any check failure reads as
+/// *not delivered* — fail-closed, so the patch goes on to the gate.
 fn base_carries_patch(worktree: &std::path::Path, patch_path: &std::path::Path) -> bool {
     match run_capture_in(
         worktree,
@@ -1923,34 +1927,32 @@ diff --git a/crates/autospec-cli/src/b.rs b/crates/autospec-cli/src/b.rs
     /// it: the old version of this test fed the classifier strings git never
     /// prints, and passed (#4675).
     ///
-    /// A path that does not exist makes `--reverse --check` fail, which reads
-    /// as *not delivered* — the fail-closed direction.
+    /// The delivered answer is taken on the base before the apply and handed
+    /// in; `tests/convert_delivered_before_apply.rs` pins that order.
     #[test]
     fn the_apply_lifecycle_reads_the_exit_code_and_the_conflict_signature() {
-        let absent = std::path::Path::new("/nonexistent-worktree-for-a-unit-test");
-        let patch = std::path::Path::new("/nonexistent-patch.patch");
 
         assert_eq!(
-            classify_apply(absent, patch, "Applied patch to crates/x.rs cleanly.", Some(0)),
+            classify_apply(false, "Applied patch to crates/x.rs cleanly.", Some(0)),
             ApplyLifecycle::Applied
         );
         assert_eq!(
-            classify_apply(
-                absent,
-                patch,
-                "CONFLICT (content): Merge conflict in a.rs",
-                Some(1)
-            ),
+            classify_apply(false, "CONFLICT (content): Merge conflict in a.rs", Some(1)),
             ApplyLifecycle::Conflict
+        );
+        // Delivered wins over a clean apply: the base already had the change.
+        assert_eq!(
+            classify_apply(true, "Applied patch to crates/x.rs cleanly.", Some(0)),
+            ApplyLifecycle::AlreadyDelivered
         );
         // An unrecognized failure fails closed as a conflict (hold), never as
         // applied.
         assert_eq!(
-            classify_apply(absent, patch, "error: f.txt: does not match index", Some(1)),
+            classify_apply(false, "error: f.txt: does not match index", Some(1)),
             ApplyLifecycle::Conflict
         );
         assert_eq!(
-            classify_apply(absent, patch, "mystery error", Some(3)),
+            classify_apply(false, "mystery error", Some(3)),
             ApplyLifecycle::Conflict
         );
     }
@@ -1963,25 +1965,23 @@ diff --git a/crates/autospec-cli/src/b.rs b/crates/autospec-cli/src/b.rs
     /// the fail-closed reading the pass wants.
     #[test]
     fn the_unreachable_signatures_no_longer_change_the_verdict() {
-        let absent = std::path::Path::new("/nonexistent-worktree-for-a-unit-test");
-        let patch = std::path::Path::new("/nonexistent-patch.patch");
 
         // "patch does not apply": only printed without --3way. With it, a
         // diverged base says "does not match index", which holds either way.
         assert_eq!(
-            classify_apply(absent, patch, "error: f.txt: patch does not apply", Some(1)),
+            classify_apply(false, "error: f.txt: patch does not apply", Some(1)),
             ApplyLifecycle::Conflict
         );
         // "no diff": never printed by git at all.
         assert_eq!(
-            classify_apply(absent, patch, "no diff", Some(1)),
+            classify_apply(false, "no diff", Some(1)),
             ApplyLifecycle::Conflict
         );
         // "already applied": never printed. The delivered state is asked of
-        // git, not read from prose — and with an absent worktree the answer is
-        // "not delivered", so this is Applied, exactly as before.
+        // git, not read from prose — and with the base not carrying the patch
+        // the answer is "not delivered", so this is Applied, exactly as before.
         assert_eq!(
-            classify_apply(absent, patch, "no changes -- patch already applied", Some(0)),
+            classify_apply(false, "no changes -- patch already applied", Some(0)),
             ApplyLifecycle::Applied
         );
     }
