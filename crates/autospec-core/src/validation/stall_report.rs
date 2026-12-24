@@ -16,6 +16,7 @@ const INTERVAL: Duration = Duration::from_secs(300);
 pub(super) fn wait_with_output(child: Child, id: &str, command: &str) -> std::io::Result<Output> {
     wait_reporting(child, INTERVAL, |pid, elapsed| {
         eprintln!(
+            // autospec:allow-output -- a hung check never reaches the report
             "autospec validate: {id} still running after {}s: {command}; {}",
             elapsed.as_secs(),
             describe_processes(pid)

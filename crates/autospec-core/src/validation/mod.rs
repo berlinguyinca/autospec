@@ -2,6 +2,7 @@ pub mod affected;
 pub mod catalog;
 pub mod command;
 pub mod external;
+mod failure_reason;
 pub mod interrupt_guard;
 pub mod measurement;
 pub mod options;

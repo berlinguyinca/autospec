@@ -152,7 +152,7 @@ non_tty_output="$tmp_root/non-tty.out"
 printf 'y\n' | HOME="$non_tty_home" AUTOSPEC_NO_SHELL_RC_PROMPT=1 AUTOSPEC_SKIP_RUNTIME_BINARY=1 \
     RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
     GH_LOG="$non_tty_log" PATH="$non_tty_bin:$PATH" \
-    bash "$SCRIPT_DIR/install.sh" --skill autospec --harness claude >"$non_tty_output" 2>&1
+    bash "$SCRIPT_DIR/install.sh" --skill autospec --harness claude >"$non_tty_output" 2>&1 || { echo "FAIL: install.sh exited $?"; tail -n 5 "$non_tty_output"; exit 1; }
 if grep -q "Would you like to star" "$non_tty_output"; then
     echo "FAIL: non-TTY install prompted"
     cat "$non_tty_output"

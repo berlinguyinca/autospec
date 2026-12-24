@@ -34,7 +34,7 @@ AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
 AUTOSPEC_SKIP_SUPERPOWERS=1 \
 AUTOSPEC_NO_STAR_PROMPT=1 \
 CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex >/tmp/autospec-install-path.out 2>&1
+bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex >/tmp/autospec-install-path.out 2>&1 || { echo "FAIL: install.sh exited $?"; tail -n 5 /tmp/autospec-install-path.out; exit 1; }
 
 rm -rf "$TEMP_SCRIPTS_DIR"
 
@@ -175,7 +175,7 @@ AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
 AUTOSPEC_SKIP_SUPERPOWERS=1 \
 AUTOSPEC_NO_STAR_PROMPT=1 \
 CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal.out 2>&1
+bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal.out 2>&1 || { echo "FAIL: install.sh exited $?"; tail -n 5 /tmp/autospec-install-heal.out; exit 1; }
 
 grep -q 'heal_autonomous_operator_wrappers: healed' /tmp/autospec-install-heal.out || {
     echo "FAIL: --update did not log healed stale autonomous wrapper"
@@ -211,7 +211,7 @@ AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
 AUTOSPEC_SKIP_SUPERPOWERS=1 \
 AUTOSPEC_NO_STAR_PROMPT=1 \
 CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal-noop.out 2>&1
+bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal-noop.out 2>&1 || { echo "FAIL: install.sh exited $?"; tail -n 5 /tmp/autospec-install-heal-noop.out; exit 1; }
 
 if grep -q 'heal_autonomous_operator_wrappers: healed' /tmp/autospec-install-heal-noop.out; then
     echo "FAIL: heal step rewrote already-correct autonomous wrapper"

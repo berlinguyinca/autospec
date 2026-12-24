@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
+use super::failure_reason::failure_reason;
 use super::results::{output_digest, CheckResult};
 use super::stall_report;
 
@@ -203,12 +204,21 @@ impl ToolCommand {
 
 impl ToolCommand {
     /// The program and its arguments, for a person reading a log.
-    fn display(&self) -> String {
+    pub(super) fn display(&self) -> String {
         std::iter::once(self.program.as_os_str())
             .chain(self.args.iter().map(OsString::as_os_str))
             .map(OsStr::to_string_lossy)
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Why this command failed, naming it: one check may run dozens of commands.
+    pub(super) fn failure_line(&self, result: &CheckResult) -> String {
+        let reason = result.failure.as_deref().unwrap_or("no output");
+        let exit = result
+            .exit_code
+            .map_or("signal".into(), |code| code.to_string());
+        format!("{} (exit {exit}): {reason}", self.display())
     }
 }
 
@@ -289,28 +299,10 @@ fn captured_result(
             // Keep a readable snippet of why an external check failed. Previously only
             // the byte COUNTS survived, so `validate` could name a failing check and
             // never its reason -- which is how seven required checks stayed red on main
-            // with nobody able to see what to fix (#3734). stderr first, falling back to
-            // stdout, since not every tool writes diagnostics to stderr.
-            let failure = if output.status.code() == Some(0) {
-                None
-            } else {
-                let text = if stderr.iter().any(|b| !b.is_ascii_whitespace()) {
-                    String::from_utf8_lossy(&stderr)
-                } else {
-                    String::from_utf8_lossy(&stdout)
-                };
-                let trimmed: String = text
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .take(6)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.chars().take(400).collect::<String>())
-                }
-            };
+            // with nobody able to see what to fix (#3734).
+            let failure = (output.status.code() != Some(0))
+                .then(|| failure_reason(&stdout, &stderr))
+                .flatten();
             CapturedCheckResult {
                 result: CheckResult {
                     id,
