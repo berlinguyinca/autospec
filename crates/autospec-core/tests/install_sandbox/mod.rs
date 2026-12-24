@@ -86,6 +86,9 @@ impl InstallSandbox {
                 "#!/bin/sh\nexit 0\n",
             );
         }
+        // FIRST on `PATH`: the installer probes the real Codex sandbox, which
+        // cannot start inside an unprivileged CI container.
+        write_executable(&sandbox.root.join("first-bin/codex"), "#!/bin/sh\nexit 0\n");
         sandbox
     }
 
@@ -102,7 +105,8 @@ impl InstallSandbox {
     /// no prompts, no network bootstrap, no redirected install roots.
     pub fn bash(&self, script: &Path, args: &[&str]) -> Output {
         let path = format!(
-            "{}:{}",
+            "{}:{}:{}",
+            self.root.join("first-bin").display(),
             std::env::var("PATH").unwrap_or_default(),
             self.root.join("stub-bin").display()
         );
