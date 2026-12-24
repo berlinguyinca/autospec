@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use autospec_core::toolchain_preflight;
 
+pub(super) mod cache_claim;
 mod gate_run;
 
 use super::run_git_in;
@@ -74,7 +75,7 @@ pub(super) fn run_cargo(dir: &Path, stage: &[String]) -> Option<Output> {
         None => Command::new("cargo"),
     };
     command.args(stage).current_dir(dir);
-    if let Some(target) = gate_target_dir() {
+    if let Some(target) = cache_claim::target_dir() {
         command.env("CARGO_TARGET_DIR", target);
     }
     announce_target_dir();
@@ -100,9 +101,8 @@ pub(super) fn run_cargo(dir: &Path, stage: &[String]) -> Option<Output> {
 /// The build cache shared across every patch's gate.
 ///
 /// A fresh worktree per patch is the right isolation for *source*; isolating
-/// the *artifacts* is pure waste, because an artifact is a pure function of
-/// its inputs and cargo already keys them that way. Measured on the fleet: a
-/// per-patch `target/` rebuilt the whole dependency tree from
+/// the *artifacts* of one pass is waste ([`cache_claim`] keeps passes apart:
+/// cargo does not). Measured: a per-patch `target/` rebuilt the whole dependency tree from
 /// `unicode_ident` for every patch — 4.4 GB and 10–16 hours for a batch of
 /// 40 (#4567). Pointing every gate at one shared cache means a patch
 /// rebuilds only the workspace crates it changes, plus the test binaries.
@@ -204,7 +204,7 @@ pub(super) fn announce_target_dir() {
     if ANNOUNCED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    match gate_target_dir() {
+    match cache_claim::target_dir() {
         Some(dir) => eprintln!(
             "gate: build cache at {} ({})",
             dir.display(),
