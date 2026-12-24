@@ -41,3 +41,5 @@
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
+- The shell ratchet allowlist records the eleven budgets that drifted on
+  `main` between 2026-12-08 and 2026-12-12 (#5031, ported from #5034).
