@@ -262,7 +262,7 @@ scripts/derive-trio.sh 178
 scripts/dev-bootstrap.sh 168
 scripts/discover-model-supply.sh 282
 scripts/discover-quality-commands.sh 140
-scripts/disk-hygiene.sh 409
+scripts/disk-hygiene.sh 408
 scripts/dispatch-implementer.sh 202
 scripts/dogfood-adapter-doc-drift.sh 111
 scripts/dogfood-adapter-lint.sh 63
@@ -1343,7 +1343,7 @@ tests/unit/proxy-direct-borrow-lifetime.bats 30
 tests/unit/qa-brute-force-sweep-dedupe.bats 453
 tests/unit/qa-brute-force-sweep-precision.bats 143
 tests/unit/qa-filing-origin-self.bats 78
-tests/unit/qa-function-ranges-string-literals.bats 153
+tests/unit/qa-function-ranges-string-literals.bats 150
 tests/unit/skill-installer-flag-surface.bats 46
 tests/unit/test_agents_md_guardian_contract.bats 103
 tests/unit/test_apply_memory_tags.bats 170
