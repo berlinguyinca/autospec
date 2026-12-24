@@ -118,6 +118,11 @@ fn json_plan(repo: &Path, llm_root: &Path, work: &Path) -> serde_json::Value {
         .arg("--json")
         .current_dir(repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        // Its own build folder: cargo mixes up same-named crates in a shared one.
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", &path)
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -192,6 +197,10 @@ fn run_pass(repo: &Path, llm_root: &Path, work: &Path, apply: bool) -> (i32, Str
         .arg("test/fake")
         .current_dir(repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", &path)
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
@@ -247,6 +256,10 @@ fn a_bare_branch_reoffers_and_reports_interruption() {
         .arg("--json")
         .current_dir(&repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env(
             "PATH",
             format!(
@@ -511,6 +524,10 @@ fn a_plan_names_the_base_its_classification_was_derived_against() {
             .arg("--json")
             .current_dir(&repo)
             .env("LLM", "/nonexistent-llm-for-this-test")
+            .env(
+                "AUTOSPEC_CONVERT_TARGET_DIR",
+                repo.with_file_name("gate-target"),
+            )
             .env(
                 "PATH",
                 format!(

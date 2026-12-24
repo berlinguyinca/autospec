@@ -192,6 +192,11 @@ fn run_convert(
         .args(args)
         .current_dir(repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        // Its own build folder: cargo mixes up same-named crates in a shared one.
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         // The pass commits the converted work. The identity must not depend on the
         // ambient git config: CI runners have none, and a commit that fails for that
         // reason surfaced as a bare "PR could not be opened" with an empty stderr.

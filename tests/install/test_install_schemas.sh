@@ -12,7 +12,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # --- helper: create a temp install prefix --------------------------------
 tmpdir="$(mktemp -d /tmp/autospec-test-schemas-XXXXXX)"
-trap 'rm -rf "$tmpdir"' EXIT
+trap 'chmod -R u+w "$tmpdir" || true; rm -rf "$tmpdir"' EXIT  # installed runtimes are read-only
+
+# The installer writes skills, shell startup files and ~/.claude/CLAUDE.md. Give it
+# a home of its own; only the Rust toolchain still comes from the real one.
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+export HOME="$tmpdir/home"
+mkdir -p "$HOME"
+unset CLAUDE_CONFIG_DIR CODEX_HOME OPENCODE_CONFIG_DIR TURBO_REPO_DIR AUTOSPEC_CONFIG_DIR
 
 export AUTOSPEC_SCRIPTS_DIR="$tmpdir/scripts"
 export AUTOSPEC_SCHEMAS_DIR="$tmpdir/schemas"
@@ -95,11 +102,9 @@ echo "PASS (part 2): --update re-installs a deleted schema"
 # --------------------------------------------------------------------------
 
 # Create a schemas dir that is empty (no schemas inside).
-bad_schema_dir="$(mktemp -d /tmp/autospec-test-bad-schemas-XXXXXX)"
-trap 'rm -rf "$bad_schema_dir"' EXIT
-
-repo_dir="$(mktemp -d /tmp/autospec-test-repo-XXXXXX)"
-trap 'rm -rf "$repo_dir"' EXIT
+bad_schema_dir="$tmpdir/bad-schemas"
+repo_dir="$tmpdir/repo"
+mkdir -p "$bad_schema_dir" "$repo_dir"
 
 # Run the validator pointing at the empty schema dir; expect non-zero exit and
 # an actionable error message.
@@ -109,12 +114,6 @@ validator_out=$(
         --repo "$repo_dir" 2>&1 \
     ; true
 )
-validator_rc=$(
-    AUTOSPEC_SCHEMAS_DIR="$bad_schema_dir" \
-    bash "$SCRIPT_DIR/scripts/validate-qa-artifacts.sh" \
-        --repo "$repo_dir" 2>&1 >/dev/null; echo $?
-) || true
-
 # Capture actual exit code
 set +e
 AUTOSPEC_SCHEMAS_DIR="$bad_schema_dir" \

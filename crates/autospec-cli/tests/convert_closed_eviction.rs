@@ -201,6 +201,11 @@ fn run_convert(
         ])
         .current_dir(repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        // Its own build folder: cargo mixes up same-named crates in a shared one.
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", &path)
         .env("GH_STATE", state)
         .env("GH_LOG", work.join("gh-log.txt").to_str().unwrap())
