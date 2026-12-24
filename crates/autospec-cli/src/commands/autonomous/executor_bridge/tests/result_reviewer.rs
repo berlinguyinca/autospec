@@ -2,7 +2,7 @@
 //
 // Split out of tests.rs; see the note in that file.
 
-use super::support_base::{git, git_stdout, GitFixture};
+use super::support_base::{git, git_stdout, write_executable, GitFixture};
 use super::support_invocation::{commit_implementation, implementation_proof_fixture};
 use super::support_launch::DRAFT_ISSUE_BODY;
 use crate::commands::autonomous::executor_bridge as bridge;
@@ -18,8 +18,7 @@ fn autonomous_executor_bridge_reviewer_rejects_worktree_executable_and_stderr() 
     let (_fixture, state, _snapshot, _) =
         implementation_proof_fixture("reviewer-external-authority");
     let local = state.identity.worktree.join("reviewer");
-    fs::write(&local, "#!/bin/sh\nprintf 'LGTM\\n'\n").expect("local reviewer");
-    fs::set_permissions(&local, fs::Permissions::from_mode(0o755)).expect("reviewer mode");
+    write_executable(&local, "#!/bin/sh\nprintf 'LGTM\\n'\n");
     let local_plan = bridge::DirectCommandPlan {
         commands: vec![bridge::DirectCommand::success(vec![local
             .to_string_lossy()
@@ -75,9 +74,7 @@ fn autonomous_executor_bridge_reviewer_rejects_forged_github_comment() {
     let gh = fixture.root.join("gh-review-authority");
     let api_calls = fixture.root.join("api-calls");
     fs::write(&api_calls, "0\n").expect("API counter");
-    fs::write(
-        &gh,
-        format!(
+    write_executable(&gh, &format!(
             "#!/bin/sh\nset -eu\n\
              if [ \"$1 $2\" = 'pr list' ]; then\n\
                printf '%s\\n' '[{{\"number\":17,\"body\":\"Closes #42\\n\\n## Closeout report\\n\",\"headRefName\":\"feat/autonomous-issue-42\",\"headRefOid\":\"{head}\",\"isDraft\":false,\"baseRefName\":\"main\"}}]'\n\
@@ -92,10 +89,7 @@ fn autonomous_executor_bridge_reviewer_rejects_forged_github_comment() {
                exit 0\n\
              fi\n\
              exit 64\n"
-        ),
-    )
-    .expect("gh");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("gh mode");
+        ));
     let adapter = bridge::DraftPrAdapter {
         quorum_operator_config: None,
         gh,
@@ -278,16 +272,14 @@ fn autonomous_executor_bridge_merge_revalidates_result_ci_and_review() {
     )
     .expect("checks");
     let gh = fixture.root.join("gh-merge-gates");
-    fs::write(
+    write_executable(
         &gh,
         "#!/bin/sh\nset -eu\n\
          if [ \"$1 $2\" = 'pr list' ]; then cat \"$PR_STATE\"; exit 0; fi\n\
          if [ \"$1 $2\" = 'pr view' ]; then cat \"$CHECKS\"; exit 0; fi\n\
          if [ \"$1\" = 'api' ]; then cat \"$COMMENTS\"; exit 0; fi\n\
          exit 64\n",
-    )
-    .expect("gh");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("gh mode");
+    );
     let adapter = bridge::DraftPrAdapter {
         quorum_operator_config: None,
         gh,

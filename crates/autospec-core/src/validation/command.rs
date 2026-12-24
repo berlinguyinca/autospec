@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
+use super::failure_reason::failure_reason;
 use super::results::{output_digest, CheckResult};
+use super::stall_report;
 
 thread_local! {
     static FAST_VALIDATION_MODE: Cell<bool> = const { Cell::new(false) };
@@ -144,13 +146,14 @@ impl ToolCommand {
         apply_process_group_isolation(&mut command);
         let output = command
             .current_dir(self.working_directory_for(root))
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
         let output = match output {
             Ok(child) => {
                 let _group_guard = register_live_group(child.id());
-                child.wait_with_output()
+                stall_report::wait_with_output(child, &id, &self.display())
             }
             Err(error) => Err(error),
         };
@@ -190,7 +193,7 @@ impl ToolCommand {
                 if let Some(mut stdin) = child.stdin.take() {
                     let _ = stdin.write_all(stdin_bytes);
                 }
-                child.wait_with_output()
+                stall_report::wait_with_output(child, &id, &self.display())
             }
             Err(error) => Err(error),
         };
@@ -199,27 +202,57 @@ impl ToolCommand {
     }
 }
 
+impl ToolCommand {
+    /// The program and its arguments, for a person reading a log.
+    pub(super) fn display(&self) -> String {
+        std::iter::once(self.program.as_os_str())
+            .chain(self.args.iter().map(OsString::as_os_str))
+            .map(OsStr::to_string_lossy)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Runs like `execute_in`, naming the command in a failure: one check may run
+    /// dozens of commands.
+    pub(super) fn execute_named(&self, id: &str, required: bool, root: &Path) -> CheckResult {
+        let mut result = self.execute_in(id, required, root);
+        if result.is_failure() {
+            let reason = result.failure.as_deref().unwrap_or("no output");
+            let exit = result
+                .exit_code
+                .map_or("signal".into(), |code| code.to_string());
+            result.failure = Some(format!("{} (exit {exit}): {reason}", self.display()));
+        }
+        result
+    }
+}
+
 fn should_skip_bats_in_fast_mode(program: &Path) -> bool {
     FAST_VALIDATION_MODE.with(Cell::get)
         && program.file_name().and_then(OsStr::to_str) == Some("bats")
 }
 
-/// Puts the child in its own process group so an interrupt to `validate`
-/// never lands on the fixture tree, and registers the group for the
-/// interrupt guard so an interrupted run kills every live fixture group
-/// (#2568). No-op on platforms without process groups.
+/// Puts the child in its own session, and so its own process group, so an
+/// interrupt to `validate` never lands on the fixture tree and the interrupt
+/// guard can kill every live fixture group (#2568). No-op on platforms without
+/// process groups.
+///
+/// A group alone is not enough: the child would stay a background job of the
+/// caller's terminal, and the kernel stops a background job that touches it
+/// (SIGTTIN/SIGTTOU). `tests/install/test_star_prompt.sh` does, so `validate`
+/// hung without output. A new session has no controlling terminal.
 fn apply_process_group_isolation(command: &mut Command) {
     // SAFETY: `pre_exec` runs in the forked child between `fork()` and
-    // `exec()`; `setpgid(0, 0)` is async-signal-safe and pid/pgid 0 target the
-    // current process, so this only places the child in its own process group.
+    // `exec()`; `setsid()` is async-signal-safe and affects only the calling
+    // process, which is never a group leader right after `fork()`.
     // No allocation, no locks, no shared state.
     #[cfg(unix)]
     unsafe {
         command.pre_exec(|| {
             // Raw libc on purpose: the pre_exec closure runs in the forked
             // child before exec, where it must stay allocation-free
-            // (async-signal-safe). pid 0 / pgid 0 mean "this process".
-            if nix::libc::setpgid(0, 0) == 0 {
+            // (async-signal-safe).
+            if nix::libc::setsid() != -1 {
                 Ok(())
             } else {
                 Err(std::io::Error::last_os_error())
@@ -228,7 +261,7 @@ fn apply_process_group_isolation(command: &mut Command) {
     };
 }
 
-/// Registers the child's process group (pid == pgid after `setpgid(0, 0)`) so
+/// Registers the child's process group (pid == pgid after `setsid()`) so
 /// the interrupt guard can terminate it. The returned guard clears the
 /// registration when the wait completes.
 #[cfg(unix)]
@@ -271,28 +304,10 @@ fn captured_result(
             // Keep a readable snippet of why an external check failed. Previously only
             // the byte COUNTS survived, so `validate` could name a failing check and
             // never its reason -- which is how seven required checks stayed red on main
-            // with nobody able to see what to fix (#3734). stderr first, falling back to
-            // stdout, since not every tool writes diagnostics to stderr.
-            let failure = if output.status.code() == Some(0) {
-                None
-            } else {
-                let text = if stderr.iter().any(|b| !b.is_ascii_whitespace()) {
-                    String::from_utf8_lossy(&stderr)
-                } else {
-                    String::from_utf8_lossy(&stdout)
-                };
-                let trimmed: String = text
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .take(6)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.chars().take(400).collect::<String>())
-                }
-            };
+            // with nobody able to see what to fix (#3734).
+            let failure = (output.status.code() != Some(0))
+                .then(|| failure_reason(&stdout, &stderr))
+                .flatten();
             CapturedCheckResult {
                 result: CheckResult {
                     id,
@@ -407,6 +422,35 @@ pub(crate) fn security_artifact_commands() -> Vec<ToolCommand> {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    /// A process group alone leaves the caller's controlling terminal attached:
+    /// the check is then a background job of it, and the kernel stops the check
+    /// at its first terminal access. `validate` waits on it forever.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_check_runs_in_its_own_session_without_a_terminal() {
+        let captured = ToolCommand::new("cat", ["/proc/self/stat"])
+            .unwrap()
+            .execute_in_capturing("session", true, Path::new("/"));
+        let stat = String::from_utf8(captured.stdout).unwrap();
+        // pid (comm) state ppid pgrp session tty_nr
+        let fields = stat.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(fields[4], fields[0], "own process group: {stat}");
+        assert_eq!(fields[5], fields[0], "own session: {stat}");
+        assert_eq!(fields[6], "0", "no controlling terminal: {stat}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_check_does_not_inherit_stdin() {
+        let captured = ToolCommand::new("readlink", ["/proc/self/fd/0"])
+            .unwrap()
+            .execute_in_capturing("stdin", true, Path::new("/"));
+        assert_eq!(
+            String::from_utf8(captured.stdout).unwrap().trim(),
+            "/dev/null"
+        );
+    }
 
     #[test]
     fn every_validate_bats_command_pins_the_lens_offline() {

@@ -102,6 +102,7 @@ pub(super) mod support_invocation;
 mod support_launch;
 mod support_quorum;
 mod support_review;
+mod support_process;
 mod support_shim;
 mod sync_integration;
 mod terminal_label;

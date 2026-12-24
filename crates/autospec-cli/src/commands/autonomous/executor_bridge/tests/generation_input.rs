@@ -7,6 +7,7 @@ use super::super::HarnessInvocation;
 use super::support_base::{git, git_stdout, test_environment, GitFixture};
 use super::support_invocation::shell_invocation;
 use super::support_launch::{completed_generation_bundle, run_process_generation_producer};
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs;
 #[cfg(unix)]
@@ -436,9 +437,7 @@ fn autonomous_executor_bridge_input_rebind_cleans_nested_live_command() {
     .expect("one new command");
 
     assert!(
-        bridge::observe_process_birth(supervisor_pid)
-            .expect("observe old supervisor")
-            .is_none(),
+        process_is_gone(supervisor_pid),
         "old nested supervisor survived input rebind"
     );
     assert!(!old_attempt.exists());

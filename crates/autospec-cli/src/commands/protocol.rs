@@ -15,7 +15,7 @@
 //! schema its own `schema` field names.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use autospec_core::protocol::negotiate::check_envelope;
 use autospec_core::protocol::schema_ir::load_dir;
@@ -39,9 +39,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             Ok(EXIT_VALID)
         }
         Some("check") => check(&args[1..]),
-        Some(unknown) => Err(format!(
-            "unknown autospec protocol subcommand: {unknown}"
-        )),
+        Some(unknown) => Err(format!("unknown autospec protocol subcommand: {unknown}")),
     }
 }
 
@@ -71,8 +69,8 @@ fn check(args: &[String]) -> Result<i32, String> {
         return Err("usage: autospec protocol check <envelope.json>".to_string());
     }
     let path = Path::new(&args[0]);
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let value: Value = serde_json::from_str(&text)
         .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
 
@@ -199,54 +197,59 @@ const UNDERSTOOD_EXTENSIONS: &[&str] = &[];
 ///
 /// Returns an error instead of panicking: a broken layout is a diagnostic,
 /// not a crash.
-fn schemas_dir() -> Result<std::path::PathBuf, String> {
+fn schemas_dir() -> Result<PathBuf, String> {
     if let Some(override_dir) = std::env::var_os("AUTOSPEC_PROTOCOL_SCHEMAS") {
-        let dir = std::path::PathBuf::from(override_dir);
-        if has_protocol_schemas(&dir) {
-            return Ok(dir);
-        }
-        // The override may name the directory itself or its parent.
-        let nested = dir.join("schemas");
-        if has_protocol_schemas(&nested) {
-            return Ok(nested);
+        let dir = PathBuf::from(override_dir);
+        if let Some(root) = schema_root(&dir) {
+            return Ok(root);
         }
         return Err(format!(
             "AUTOSPEC_PROTOCOL_SCHEMAS does not hold protocol schemas: {}",
             dir.display()
         ));
     }
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = std::env::current_dir() {
         candidates.push(dir);
     }
     if let Ok(exe) = std::env::current_exe() {
         candidates.push(exe);
     }
-    for start in candidates {
-        let mut dir = start.as_path();
-        loop {
-            if has_protocol_schemas(dir) {
-                // `has_protocol_schemas` accepts either the schemas directory
-                // itself or its parent; return the directory that holds them.
-                if dir.join("autospec-protocol-envelope.v1.schema.json").is_file() {
-                    return Ok(dir.to_path_buf());
-                }
-                return Ok(dir.join("schemas"));
-            }
-            dir = dir.parent().ok_or_else(|| {
-                "cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)"
-                    .to_string()
-            })?;
-        }
-    }
-    Err(
-        "cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)".to_string(),
-    )
+    find_schemas(&candidates).ok_or_else(|| {
+        "cannot locate the protocol schemas directory (set AUTOSPEC_PROTOCOL_SCHEMAS)".to_string()
+    })
 }
 
-/// Whether `dir` holds the compiled v1 protocol schemas, either directly or
-/// as a `schemas/` child.
-fn has_protocol_schemas(dir: &std::path::Path) -> bool {
-    dir.join("autospec-protocol-envelope.v1.schema.json").is_file()
-        || dir.join("schemas/autospec-protocol-envelope.v1.schema.json").is_file()
+fn find_schemas(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .flat_map(|start| start.ancestors())
+        .find_map(schema_root)
+}
+
+fn schema_root(dir: &Path) -> Option<PathBuf> {
+    [dir.to_path_buf(), dir.join("schemas")]
+        .into_iter()
+        .find(|root| {
+            root.join("autospec-protocol-envelope.v1.schema.json")
+                .is_file()
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn schema_search_continues_after_exhausting_the_first_path() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../schemas")
+        .canonicalize()
+        .expect("repository schemas");
+    let candidates = [
+        root.ancestors()
+            .last()
+            .unwrap()
+            .join("missing-protocol-location"),
+        root.parent().unwrap().join("target/debug/autospec"),
+    ];
+    assert_eq!(find_schemas(&candidates), Some(root.clone()));
+    assert_eq!(schema_root(&root), Some(root));
 }

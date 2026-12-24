@@ -82,8 +82,7 @@ fn trusted_codex_launch_accepts_exact_env_node_shebang() {
 fn trusted_codex_launch_accepts_exact_absolute_node_shebang() {
     let (fixture, _tools, binding, environment, node, codex) =
         launch_fixture("trusted-codex-absolute-node", "#!/usr/bin/env node");
-    fs::write(&codex, format!("#!{}\nprocess.exit(0);\n", node.display())).unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&codex, &format!("#!{}\nprocess.exit(0);\n", node.display()));
 
     let launch = bridge::trusted_codex_launch_from(&binding, &environment).expect("node launch");
 

@@ -1,7 +1,7 @@
 // executor_bridge tests: commit / rust — 12 cases.
 //
 // Split out of tests.rs; see the note in that file.
-use super::support_base::{git, git_stdout};
+use super::support_base::{git, git_stdout, write_executable};
 use super::support_invocation::{commit_implementation, implementation_proof_fixture};
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::collections::BTreeMap;
@@ -72,16 +72,13 @@ fn rust_commit_rejects_worktree_signing_program_without_executing_it() {
     .expect("write sandboxed diff");
     let marker = fixture.root.join("signer-escaped-sandbox");
     let signer = state.identity.worktree.join("signer.sh");
-    fs::write(
+    write_executable(
         &signer,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf compromised > {}\nexit 1\n",
             marker.display()
         ),
-    )
-    .expect("write model-controlled signer");
-    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755))
-        .expect("make model-controlled signer executable");
+    );
     git(&fixture.repo, &["config", "commit.gpgSign", "true"]);
     git(
         &fixture.repo,
@@ -111,16 +108,13 @@ fn rust_commit_rejects_ssh_default_key_command_without_executing_it() {
     .expect("write sandboxed diff");
     let marker = fixture.root.join("key-command-escaped-sandbox");
     let key_command = state.identity.worktree.join("key-command.sh");
-    fs::write(
+    write_executable(
         &key_command,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf compromised > {}\nprintf 'key::invalid\\n'\n",
             marker.display()
         ),
-    )
-    .expect("write model-controlled key command");
-    fs::set_permissions(&key_command, fs::Permissions::from_mode(0o755))
-        .expect("make model-controlled key command executable");
+    );
     git(&fixture.repo, &["config", "commit.gpgSign", "true"]);
     git(&fixture.repo, &["config", "gpg.format", "ssh"]);
     git(
@@ -204,9 +198,7 @@ fn trusted_git_inventory_accepts_external_validation_hook() {
         implementation_proof_fixture("rust-commit-trusted-hook-inventory");
     let trusted_git = bridge::trusted_worktree_git(&state).expect("trusted worktree hook path");
     let hook = trusted_git.hooks_dir.join("pre-commit");
-    fs::write(&hook, "#!/bin/sh\nexit 0\n").expect("write validation hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
-        .expect("make validation hook executable");
+    write_executable(&hook, "#!/bin/sh\nexit 0\n");
 
     let binding = bridge::trusted_worktree_git(&state)
         .expect("trusted common-directory validation hook must be inventoried");
@@ -249,9 +241,7 @@ fn trusted_git_inventory_rejects_post_hook() {
         .hooks_dir;
     fs::create_dir_all(&hooks_dir).expect("create trusted hooks directory");
     let hook = hooks_dir.join("post-index-change");
-    fs::write(&hook, "#!/bin/sh\nexit 0\n").expect("write post hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
-        .expect("make post hook executable");
+    write_executable(&hook, "#!/bin/sh\nexit 0\n");
 
     let error = bridge::trusted_worktree_git(&state).expect_err("post hook must fail closed");
 
@@ -421,17 +411,11 @@ fn rust_commit_runs_trusted_validation_hook_inside_containment() {
     fs::write(&implementation, "contained hook proof\n").expect("write implementation");
     let trusted_git = bridge::trusted_worktree_git(&state).expect("trusted worktree hook path");
     let hook = trusted_git.hooks_dir.join("pre-commit");
-    fs::write(
-        &hook,
-        format!(
+    write_executable(&hook, &format!(
             "#!/bin/sh\nset -eu\n[ \"$PWD\" = {} ]\n[ -r \"$AUTOSPEC_SCRIPTS_DIR/lint-implementation.sh\" ]\n[ -x \"$AUTOSPEC_BIN\" ]\ngrep -qx 'offline contained evidence' \"$AUTOSPEC_LINT_ISSUE_BODY_FILE\"\n[ ! -r \"$HOME/.config/gh/hosts.yml\" ]\n! /bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/{}'\ngit diff --cached --name-only | grep -qx implementation.txt\nchmod 600 implementation.txt\n",
             bridge::posix_shell_quote(state.identity.worktree.to_string_lossy().as_ref()),
             listener_address.port(),
-        ),
-    )
-    .expect("write validation hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
-        .expect("make validation hook executable");
+        ));
     assert!(bridge::commit_sandboxed_executor_diff_with_hook_context(
         &state,
         "test: contained hook",
@@ -508,9 +492,7 @@ fn rust_commit_failure_preserves_sandboxed_executor_diff_without_remote_mutation
         bridge::posix_shell_quote(hook.to_string_lossy().as_ref()),
         bridge::posix_shell_quote(escaped.to_string_lossy().as_ref()),
     );
-    fs::write(&hook, &hook_body).expect("write escaping hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
-        .expect("make rejecting hook executable");
+    write_executable(&hook, &hook_body);
     let trusted_git =
         bridge::trusted_worktree_git(&state).expect("inventory rejecting validation hook");
     assert_eq!(

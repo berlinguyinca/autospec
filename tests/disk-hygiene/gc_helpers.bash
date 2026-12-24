@@ -53,6 +53,14 @@ gc_setup() {
     ORIGIN="$TEST_TMP/berlinguyinca/autospec.git"
     PRIMARY="$TEST_TMP/primary"
     git clone -q --bare "$ROOT" "$ORIGIN"
+    # A CI checkout is `git init` + `git checkout FETCH_HEAD`: a detached HEAD
+    # and no local branch at all. Its bare clone then has no branch either, the
+    # clone of that is detached too, and BASE below becomes the unresolvable
+    # "origin/HEAD". Give the scratch origin a branch at the checked-out commit.
+    git -C "$ORIGIN" symbolic-ref -q HEAD >/dev/null || {
+        git -C "$ORIGIN" update-ref refs/heads/main HEAD
+        git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+    }
     git clone -q "$ORIGIN" "$PRIMARY" 2>/dev/null
     # origin's recorded URL is the real GitHub one (what the watchdog compares);
     # git transparently serves it from the local bare repo via insteadOf.

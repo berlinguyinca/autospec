@@ -22,13 +22,10 @@ REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 SWEEP="${REPO_ROOT}/scripts/qa-brute-force-sweep.sh"
 
 setup() {
-    # Extract just function_ranges_brace() and function_ranges() into an
-    # isolated script and source it — the same technique the issue's own
-    # Primary smoke test uses. qa-brute-force-sweep.sh runs a full sweep at
-    # its top level when executed/sourced directly, so this extraction is
-    # required to unit-test the awk logic in isolation.
+    # Extract the shared AWK prelude and both functions without running a sweep.
     FR_SCRIPT="$BATS_TEST_TMPDIR/fr.sh"
-    awk '/^function_ranges_brace\(\)/,/^}$/' "$SWEEP" > "$FR_SCRIPT"
+    awk '/^STRIP_STRINGS_PRELUDE=\$\(cat /,/^\)$/' "$SWEEP" > "$FR_SCRIPT"
+    awk '/^function_ranges_brace\(\)/,/^}$/' "$SWEEP" >> "$FR_SCRIPT"
     awk '/^function_ranges\(\)/,/^}$/' "$SWEEP" >> "$FR_SCRIPT"
     # shellcheck disable=SC1090
     source "$FR_SCRIPT"

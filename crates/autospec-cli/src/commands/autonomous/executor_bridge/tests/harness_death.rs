@@ -3,6 +3,7 @@
 // Split out of tests.rs; see the note in that file.
 
 use super::support_base::{test_environment, write_executable, GitFixture};
+use super::support_process::process_is_gone;
 // `DirectCrashFixtureCleanup` is `#[cfg(target_os = "linux")]` in
 // support_base, and every test here that uses it already carries the same
 // gate. The import did not, so on macOS/Windows/FreeBSD it resolved to an
@@ -72,15 +73,11 @@ fn autonomous_executor_bridge_plan_shrink_cleans_removed_trailing_index() {
 
     assert_eq!(observed.len(), 1);
     assert!(
-        bridge::observe_process_birth(supervisor.pid)
-            .expect("observe removed supervisor")
-            .is_none(),
+        process_is_gone(supervisor.pid),
         "removed trailing supervisor survived plan-shrink cleanup"
     );
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("observe removed harness")
-            .is_none(),
+        process_is_gone(harness.pid),
         "removed trailing harness survived plan-shrink cleanup"
     );
     assert!(!launch.exists());
@@ -132,7 +129,7 @@ fn autonomous_executor_bridge_restart_adopts_live_harness_after_supervisor_death
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(supervisor), Signal::SIGKILL)
         .expect("kill stable supervisor only");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Path::new(&format!("/proc/{supervisor}")).exists() && Instant::now() < deadline {
+    while !process_is_gone(&supervisor) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
@@ -152,7 +149,7 @@ fn autonomous_executor_bridge_restart_adopts_live_harness_after_supervisor_death
     )
     .expect("restart must adopt the exact live harness and retry");
 
-    assert!(!Path::new(&format!("/proc/{harness}")).exists());
+    assert!(process_is_gone(&harness));
     assert!(!launch.exists());
     assert_eq!(recovered[0].terminal, bridge::AttemptTerminal::Exited(0));
 }
@@ -247,9 +244,7 @@ fn assert_exec_replaced_direct_harness_recovers(
     .expect("restart must clean exact-birth harness and retry");
 
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("post-recovery harness")
-            .is_none(),
+        process_is_gone(harness.pid),
         "exec-replaced harness survived restart cleanup"
     );
     assert!(!launch.exists());
