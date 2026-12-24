@@ -41,6 +41,10 @@
 - The shell ratchet scan skips the gitignored `.test-tmp/`. `rust-validate` and
   `rust-workspace-test` share one checkout, and the disk-hygiene bats fixtures
   clone the repository there, so the scan counted every shell file twice.
+- `autospec validate` could hang without output when run from a terminal. Each
+  check had its own process group but kept the caller's terminal, so the kernel
+  stopped a check that touched it; `tests/install/test_star_prompt.sh` does.
+  Checks now run in their own session with no terminal and no stdin.
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
