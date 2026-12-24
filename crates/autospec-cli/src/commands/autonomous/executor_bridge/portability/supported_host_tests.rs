@@ -33,7 +33,9 @@ impl Drop for RestoreEnvironment {
     fn drop(&mut self) {
         for (key, value) in self.0.drain(..) {
             match value {
+                // SAFETY: as below: dropped while the helper process still runs one test.
                 Some(value) => unsafe { std::env::set_var(key, value) },
+                // SAFETY: as above.
                 None => unsafe { std::env::remove_var(key) },
             }
         }
@@ -183,6 +185,7 @@ fn supported_host_admission_helper() {
             .map(|key| (key, std::env::var_os(key)))
             .collect(),
     );
+    // SAFETY: this ignored test runs alone, in a process its launcher starts with `--exact`.
     unsafe {
         std::env::set_var("AUTOSPEC_HEARTBEAT_DIR", &heartbeat);
         std::env::set_var("AUTOSPEC_CLAIM_GIT_REMOTE", &remote);

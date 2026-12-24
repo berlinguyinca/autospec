@@ -116,6 +116,12 @@ mod tests {
     };
     use std::process::Command;
 
+    fn lock_environment() -> std::sync::MutexGuard<'static, ()> {
+        crate::commands::PROCESS_ENVIRONMENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn an_unset_variable_falls_back() {
         assert_eq!(env_u64("AUTOSPEC_TEST_UNSET_RETRY_KNOB", 3), 3);
@@ -123,13 +129,15 @@ mod tests {
 
     #[test]
     fn a_zero_or_unparseable_value_falls_back() {
-        // SAFETY: single-threaded test process mutating its own environment.
+        let _environment = lock_environment();
+        // SAFETY: tests that change the environment hold this lock, and std guards its reads.
         unsafe {
             std::env::set_var("AUTOSPEC_TEST_ZERO_RETRY_KNOB", "0");
             std::env::set_var("AUTOSPEC_TEST_JUNK_RETRY_KNOB", "many");
         }
         assert_eq!(env_u64("AUTOSPEC_TEST_ZERO_RETRY_KNOB", 3), 3);
         assert_eq!(env_u64("AUTOSPEC_TEST_JUNK_RETRY_KNOB", 3), 3);
+        // SAFETY: still under the environment lock.
         unsafe {
             std::env::remove_var("AUTOSPEC_TEST_ZERO_RETRY_KNOB");
             std::env::remove_var("AUTOSPEC_TEST_JUNK_RETRY_KNOB");
@@ -168,6 +176,7 @@ mod tests {
 
     #[test]
     fn retries_a_transient_read_until_it_succeeds() {
+        let _environment = lock_environment();
         let root =
             std::env::temp_dir().join(format!("autospec-gh-read-retry-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create temp directory");
@@ -177,6 +186,7 @@ mod tests {
             counter.display(),
             counter.display()
         );
+        // SAFETY: tests that change the environment hold this lock, and std guards its reads.
         unsafe {
             std::env::set_var("AUTOSPEC_GH_API_RETRIES", "2");
             std::env::set_var("AUTOSPEC_CLAIM_RETRY_SLEEP_MS", "1");
@@ -193,6 +203,7 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(std::fs::read_to_string(counter).expect("counter"), "2\n");
         let _ = std::fs::remove_dir_all(root);
+        // SAFETY: still under the environment lock.
         unsafe {
             std::env::remove_var("AUTOSPEC_GH_API_RETRIES");
             std::env::remove_var("AUTOSPEC_CLAIM_RETRY_SLEEP_MS");

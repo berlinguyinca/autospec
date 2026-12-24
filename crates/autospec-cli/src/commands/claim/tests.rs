@@ -8,6 +8,8 @@ mod env_boundary;
 mod heartbeat_classify;
 #[cfg(unix)]
 mod heartbeat_liveness;
+#[cfg(not(target_os = "linux"))]
+mod heartbeat_dir;
 mod heartbeat_prior;
 #[cfg(target_os = "linux")]
 mod heartbeat_quarantine;

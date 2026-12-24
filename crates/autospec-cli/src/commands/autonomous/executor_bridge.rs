@@ -12294,12 +12294,7 @@ fn validate_private_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        unsafe extern "C" {
-            // SAFETY: declaration only; geteuid takes no arguments.
-            fn geteuid() -> u32;
-        }
-        // SAFETY: geteuid has no arguments or memory-safety preconditions.
-        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
             return Err("executor directory ownership or mode is not private".to_string());
         }
     }
@@ -12476,12 +12471,7 @@ pub(crate) fn validate_private_state_file(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        unsafe extern "C" {
-            // SAFETY: declaration only; geteuid takes no arguments.
-            fn geteuid() -> u32;
-        }
-        // SAFETY: geteuid has no arguments or memory-safety preconditions.
-        if metadata.uid() != unsafe { geteuid() } || metadata.mode() & 0o077 != 0 {
+        if metadata.uid() != nix::unistd::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
             return Err("executor state file ownership or mode is not private".to_string());
         }
     }
@@ -16580,8 +16570,8 @@ where
     let child = match unsafe { fork() }
         .map_err(|error| format!("fork executor draft pull request: {error}"))?
     {
+        // SAFETY: async-signal-safe calls only, on descriptors and C strings made before fork.
         ForkResult::Child => unsafe {
-            // SAFETY: async-signal-safe calls only.
             nix::libc::close(release_write_fd);
             nix::libc::close(digest_write_fd);
             nix::libc::close(cleanup_status_read_fd);
@@ -19713,8 +19703,8 @@ fn read_pipe_until_deadline(
     // SAFETY: fcntl is called with a valid descriptor and integer commands.
     let flags = unsafe { nix::libc::fcntl(descriptor, nix::libc::F_GETFL) };
     if flags < 0
+        // SAFETY: descriptor is owned; F_SETFL alters only its own flags.
         || unsafe {
-            // SAFETY: descriptor is owned; F_SETFL alters only its own flags.
             nix::libc::fcntl(
                 descriptor,
                 nix::libc::F_SETFL,
@@ -21921,8 +21911,8 @@ fn macos_process_executable(pid: u32) -> Result<PathBuf, String> {
 
     let pid = i32::try_from(pid).map_err(|_| "executor PID is out of range".to_string())?;
     let mut buffer = vec![0_u8; nix::libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: proc_pidpath receives a live writable buffer with its exact capacity.
     let length =
+        // SAFETY: proc_pidpath receives a live writable buffer with its exact capacity.
         unsafe { nix::libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     if length <= 0 {
         return Err(format!(
@@ -23954,20 +23944,8 @@ impl WorktreeLease {
             return Err("executor worktree lease is not a regular file".to_string());
         }
         #[cfg(unix)]
-        {
-            unsafe extern "C" {
-                // SAFETY: declaration only; flock takes an owned fd.
-                fn flock(fd: i32, operation: i32) -> i32;
-            }
-            const LOCK_EX: i32 = 2;
-            // SAFETY: flock receives a live file descriptor and a valid operation.
-            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } != 0 {
-                return Err(format!(
-                    "lock executor worktree lease: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-        }
+        file.lock()
+            .map_err(|error| format!("lock executor worktree lease: {error}"))?;
         Ok(Self { _file: file })
     }
 }
@@ -24401,13 +24379,7 @@ fn validate_worktree_creation_identity(
 
 #[cfg(unix)]
 fn validate_executor_ownership(repo: &Path, candidates: &[&Path]) -> Result<(), String> {
-    unsafe extern "C" {
-        // SAFETY: declaration only; geteuid takes no arguments.
-        fn geteuid() -> u32;
-    }
-
-    // SAFETY: geteuid has no arguments or memory-safety preconditions.
-    let executor_uid = unsafe { geteuid() };
+    let executor_uid = nix::unistd::geteuid().as_raw();
     validate_trusted_ownership(&[repo], executor_uid)?;
     validate_trusted_ownership(candidates, executor_uid)
 }

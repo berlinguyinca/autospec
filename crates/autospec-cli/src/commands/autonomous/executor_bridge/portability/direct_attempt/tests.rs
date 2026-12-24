@@ -276,6 +276,7 @@ fn execute_direct_plan_cleans_descendant_after_successful_leader_exit() {
         .parse::<i32>()
         .expect("numeric descendant pid");
     assert_eq!(
+        // SAFETY: signal 0 only asks whether the pid exists; it passes no memory.
         unsafe { nix::libc::kill(pid, 0) },
         -1,
         "successful direct command left descendant {pid} alive"

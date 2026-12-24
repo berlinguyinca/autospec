@@ -3,6 +3,52 @@ use super::{publication::*, retirement::*};
 use crate::commands::claim::ClaimMutationIdentity;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// One `FILE_NAMES_INFORMATION` entry; `next` is 0 for the last one.
+fn names_entry(next: u32, name: &str) -> Vec<u8> {
+    let units = name.encode_utf16().collect::<Vec<_>>();
+    let mut entry = Vec::new();
+    for field in [next, 0, units.len() as u32 * 2] {
+        entry.extend(field.to_ne_bytes());
+    }
+    entry.extend(units.iter().flat_map(|unit| unit.to_ne_bytes()));
+    entry
+}
+
+#[test]
+fn windows_directory_listing_reads_every_name_at_any_offset() {
+    // 12 header bytes and four of name, then an odd gap: the second entry is
+    // unaligned, and the last is shorter than an aligned struct would be.
+    let mut listing = names_entry(19, "42");
+    listing.extend([0; 3]);
+    listing.extend(names_entry(0, "x"));
+
+    let names = windows_names_from_buffer(&listing).expect("well-formed listing");
+
+    assert_eq!(names, ["42", "x"]);
+}
+
+#[test]
+fn windows_directory_listing_rejects_lengths_and_offsets_outside_the_buffer() {
+    let mut long_name = names_entry(0, "42.json");
+    long_name.pop();
+    let mut odd_name = names_entry(0, "42");
+    odd_name[8] = 3;
+    let mut huge_name = names_entry(0, "42");
+    huge_name[8..12].copy_from_slice(&u32::MAX.to_ne_bytes());
+    for listing in [
+        Vec::new(),
+        vec![0; 11],
+        long_name,
+        odd_name,
+        huge_name,
+        names_entry(16, "42"),
+        names_entry(u32::MAX, "42"),
+    ] {
+        let error = windows_names_from_buffer(&listing).expect_err("malformed listing");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+}
+
 #[test]
 fn windows_rename_buffer_includes_the_complete_abi_header_and_utf16_name() {
     let root_directory = 0x1234usize as *mut std::ffi::c_void;

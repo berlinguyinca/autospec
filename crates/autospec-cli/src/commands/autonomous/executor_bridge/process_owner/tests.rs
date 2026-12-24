@@ -10,6 +10,7 @@ mod environment;
 
 #[cfg(windows)]
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
     fn GetProcessHandleCount(process: *mut std::ffi::c_void, count: *mut u32) -> i32;
@@ -18,8 +19,8 @@ unsafe extern "system" {
 #[cfg(windows)]
 fn current_handle_count() -> u32 {
     let mut count = 0;
-    // SAFETY: GetCurrentProcess returns the current-process pseudo handle and count is writable.
     assert_ne!(
+        // SAFETY: GetCurrentProcess returns the current-process pseudo handle; count is writable.
         unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
         0
     );

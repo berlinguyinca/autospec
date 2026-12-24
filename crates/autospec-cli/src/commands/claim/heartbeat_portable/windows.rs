@@ -179,6 +179,7 @@ const _: () = {
 
 #[cfg(windows)]
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn CreateFileW(
         file_name: *const u16,
@@ -193,6 +194,7 @@ unsafe extern "system" {
 
 #[cfg(windows)]
 #[link(name = "ntdll")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn NtCreateFile(
         file_handle: *mut std::os::windows::io::RawHandle,
@@ -231,15 +233,6 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-#[repr(C)]
-struct WindowsFileNamesInformation {
-    next_entry_offset: u32,
-    file_index: u32,
-    file_name_length: u32,
-    file_name: [u16; 1],
-}
-
-#[cfg(windows)]
 pub(super) fn windows_directory_entry_names(file: &fs::File) -> std::io::Result<Vec<String>> {
     use std::os::windows::io::AsRawHandle;
     const FILE_NAMES_INFORMATION: u32 = 12;
@@ -273,59 +266,62 @@ pub(super) fn windows_directory_entry_names(file: &fs::File) -> std::io::Result<
             break;
         }
         if status < 0 {
-            // SAFETY: conversion is a pure mapping from the returned NTSTATUS.
             return Err(std::io::Error::from_raw_os_error(
+                // SAFETY: conversion is a pure mapping from the returned NTSTATUS.
                 unsafe { RtlNtStatusToDosError(status) } as i32,
             ));
         }
-        let used = status_block.information;
-        if used > buffer.len() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "directory query returned an oversized buffer length",
-            ));
-        }
-        let mut offset = 0_usize;
-        loop {
-            if used.saturating_sub(offset) < std::mem::size_of::<WindowsFileNamesInformation>() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "directory query returned a truncated entry",
-                ));
-            }
-            let info = unsafe {
-                &*buffer
-                    .as_ptr()
-                    .add(offset)
-                    .cast::<WindowsFileNamesInformation>()
-            };
-            if info.file_name_length % 2 != 0
-                || info.file_name_length as usize > used.saturating_sub(offset + 12)
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "directory query returned an invalid name length",
-                ));
-            }
-            let length = info.file_name_length as usize / std::mem::size_of::<u16>();
-            let name = unsafe { std::slice::from_raw_parts(info.file_name.as_ptr(), length) };
-            names
-                .push(String::from_utf16(name).map_err(|error| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-                })?);
-            if info.next_entry_offset == 0 {
-                break;
-            }
-            if info.next_entry_offset as usize > used.saturating_sub(offset) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "directory query returned an invalid next-entry offset",
-                ));
-            }
-            offset += info.next_entry_offset as usize;
-        }
+        let used = buffer.get(..status_block.information).ok_or_else(|| {
+            invalid_directory_data("directory query returned an oversized buffer length")
+        })?;
+        names.extend(windows_names_from_buffer(used)?);
     }
     Ok(names)
+}
+
+#[cfg(any(test, windows))]
+fn invalid_directory_data(message: &'static str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+}
+
+/// The names in a `FILE_NAMES_INFORMATION` list: per entry the offset of the
+/// next one, an index, the name's length in bytes (three `u32`), then the
+/// UTF-16 name. Read bytewise, so neither the buffer nor an offset the file
+/// system reports has to be aligned.
+#[cfg(any(test, windows))]
+pub(super) fn windows_names_from_buffer(mut entries: &[u8]) -> std::io::Result<Vec<String>> {
+    const HEADER: usize = 12;
+    let mut names = Vec::new();
+    loop {
+        let field = |start: usize| {
+            let bytes = entries.get(start..start + 4)?;
+            Some(u32::from_ne_bytes(bytes.try_into().ok()?) as usize)
+        };
+        let (Some(next), Some(length)) = (field(0), field(8)) else {
+            return Err(invalid_directory_data(
+                "directory query returned a truncated entry",
+            ));
+        };
+        let name = entries
+            .get(HEADER..HEADER + length)
+            .filter(|name| name.len() % 2 == 0)
+            .ok_or_else(|| {
+                invalid_directory_data("directory query returned an invalid name length")
+            })?
+            .chunks_exact(2)
+            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+            .collect::<Vec<_>>();
+        names.push(
+            String::from_utf16(&name)
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?,
+        );
+        if next == 0 {
+            return Ok(names);
+        }
+        entries = entries.get(next..).ok_or_else(|| {
+            invalid_directory_data("directory query returned an invalid next-entry offset")
+        })?;
+    }
 }
 
 #[cfg(windows)]
@@ -441,6 +437,7 @@ const _: () = {
 
 #[cfg(windows)]
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn SetFileInformationByHandle(
         file: std::os::windows::io::RawHandle,

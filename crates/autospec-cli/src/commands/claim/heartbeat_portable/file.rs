@@ -149,7 +149,7 @@ pub(super) fn private_file_metadata(metadata: &fs::Metadata) -> bool {
 #[cfg(unix)]
 pub(super) fn private_file_metadata_with_links(metadata: &fs::Metadata, links: u64) -> bool {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    metadata.uid() == unsafe { nix::libc::geteuid() }
+    metadata.uid() == nix::unistd::geteuid().as_raw()
         && metadata.permissions().mode() & 0o7777 == 0o600
         && metadata.nlink() == links
 }
@@ -242,6 +242,7 @@ impl WindowsByHandleFileInformation {
 
 #[cfg(windows)]
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn GetFileInformationByHandle(
         file: std::os::windows::io::RawHandle,
