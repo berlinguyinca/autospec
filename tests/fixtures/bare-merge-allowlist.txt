@@ -1,10 +1,10 @@
 # T16: ceilings for merge-signal lines (see crates/autospec-cli/tests/bare_merge_ratchet.rs).
 # `<path> <executable> <prose>`. Counts may fall, never rise.
 AGENTS.md 0 1
-crates/autospec-cli/src/commands/autonomous/executor_bridge.rs 1 0
 crates/autospec-cli/src/commands/autonomous/executor_bridge/tests/base_merge.rs 1 0
 crates/autospec-cli/src/commands/review_quorum.rs 0 1
 crates/autospec-cli/src/commands/review_quorum/gate.rs 0 1
+crates/autospec-cli/src/commands/review_quorum/herdr_pipeline.rs 1 0
 crates/autospec-cli/tests/bare_merge_ratchet.rs 12 2
 crates/autospec-cli/tests/fixtures/validation-cutover/phase4-final-quality-missing-discovery/skills/autospec-run/SKILL.md 0 1
 crates/autospec-cli/tests/fixtures/validation-cutover/phase4-final-quality-missing-discovery/skills/autospec-run/codex/prompt.md 0 1

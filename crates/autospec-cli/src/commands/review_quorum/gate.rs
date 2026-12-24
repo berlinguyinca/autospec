@@ -23,6 +23,7 @@ use autospec_core::autonomous::review_quorum::{
 use yaml_edit::Document;
 
 use super::herdr;
+use super::herdr_pipeline::{self, MergeStrategy};
 
 pub const REPORT_SOURCE: &str = "head-bound-review-quorum";
 const DEFAULT_MAX_AGE_SECONDS: u64 = 900;
@@ -209,14 +210,14 @@ pub struct SourceProblem {
 }
 
 impl SourceProblem {
-    fn transport(message: impl Into<String>) -> Self {
+    pub(super) fn transport(message: impl Into<String>) -> Self {
         Self {
             class: FailureClass::Transport,
             message: message.into(),
         }
     }
 
-    fn policy(message: impl Into<String>) -> Self {
+    pub(super) fn policy(message: impl Into<String>) -> Self {
         Self {
             class: FailureClass::Policy,
             message: message.into(),
@@ -231,7 +232,7 @@ impl SourceProblem {
     /// Whether a reason already covers this situation. Compared on the whole
     /// message rather than on a phrase found inside it, so a reason that merely
     /// mentions the same words does not suppress a different problem.
-    fn covers(&self, other: &Self) -> bool {
+    pub(super) fn covers(&self, other: &Self) -> bool {
         self.message == other.message
     }
 }
@@ -257,7 +258,7 @@ impl serde::Serialize for SourceProblem {
     }
 }
 
-enum Source {
+pub(super) enum Source {
     /// No such source (or no file in it): it has no opinion.
     Absent,
     Text(String),
@@ -361,7 +362,7 @@ pub fn base_for(repo: Option<&str>, gh: &Gh) -> Base {
     }
 }
 
-fn gh_api(gh: &Gh, host: &str, path: &str, raw: bool) -> Result<std::process::Output, String> {
+pub(super) fn gh_api(gh: &Gh, host: &str, path: &str, raw: bool) -> Result<std::process::Output, String> {
     let mut cmd = gh_cmd(gh);
     // Neutral cwd: nothing in the checkout under review can steer which repository is asked.
     cmd.current_dir("/").args(["api", "--hostname", host]);
@@ -377,51 +378,7 @@ fn gh_api(gh: &Gh, host: &str, path: &str, raw: bool) -> Result<std::process::Ou
 /// the file only means "absent" if the repository itself is readable (a token without access
 /// also answers 404); every other failure is unreadable, hence "required".
 fn read_base(base: &Base) -> Source {
-    let (host, owner, name, gh) = match base {
-        Base::None => return Source::Absent,
-        // `Base::Unavailable` is already classified by `base_for`; carry it.
-        Base::Unavailable(problem) => return Source::Unreadable(problem.clone()),
-        Base::Forge {
-            host,
-            owner,
-            name,
-            gh,
-        } => (host, owner, name, gh),
-    };
-    let file = format!("repos/{owner}/{name}/contents/.autospec/autospec.yml");
-    let out = match gh_api(gh, host, &file, true) {
-        Ok(out) => out,
-        // `gh_api` fails only when the process could not be run, which is a
-        // transport failure by construction.
-        Err(e) => return Source::Unreadable(SourceProblem::transport(format!("default branch config: {e}"))),
-    };
-    if out.status.success() {
-        return Source::Text(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
-    // `gh` reports the HTTP status on stderr. A 404 is the one status that
-    // carries an answer: the file is not there. Everything else means the
-    // request did not complete — a 502 gateway error, a 403 rate limit, a 5xx —
-    // and those are outages a retry can clear, not refusals.
-    //
-    // Reading the status here is the classification decision, and it is made
-    // once. Downstream code used to re-derive it from the message text, which is
-    // how a reworded error could flip the gate from "retry" to "refused".
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    if stderr.contains("HTTP 404") {
-        return match gh_api(gh, host, &format!("repos/{owner}/{name}"), false) {
-            Ok(repo) if repo.status.success() => Source::Absent,
-            // The file is absent and the repository cannot be confirmed
-            // readable, so absence cannot be established. Nothing about the
-            // answer is retryable: the repository is not readable, full stop.
-            _ => Source::Unreadable(SourceProblem::policy(format!(
-                "default branch config: {owner}/{name} is not readable from the forge"
-            ))),
-        };
-    }
-    Source::Unreadable(SourceProblem::transport(format!(
-        "default branch config of {owner}/{name}: {}",
-        stderr.trim()
-    )))
+    super::base_file::read(base, ".autospec/autospec.yml", "default branch config")
 }
 
 /// Validate and read an attestation key: absolute, a regular file (not a link), mode 0600 or
@@ -668,6 +625,7 @@ pub struct VerifyArgs {
     /// The merge path: no stated policy means required, a required quorum must be attested
     /// (or confirmed live by Herdr), and the live head is always read and returned.
     pub strict: bool,
+    pub direct_only: bool, // see `herdr_pipeline::judge`
     pub gh: Gh,
 }
 
@@ -678,6 +636,7 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
     let trusted = trusted(&root, args.operator_config.as_deref(), &base);
     let required = args.force_required || trusted.required || (args.strict && !trusted.stated);
     let mut reasons: Vec<SourceProblem> = trusted.problems.clone();
+    let pipeline = herdr_pipeline::judge(args.strict, args.direct_only, &base, &mut reasons);
     if args.strict && !trusted.stated && trusted.problems.is_empty() {
         // No source stated a policy. That is the operator's to fix, not a
         // transport failure a retry would clear.
@@ -930,6 +889,7 @@ pub fn verify(args: &VerifyArgs) -> (bool, serde_json::Value) {
         ok,
         serde_json::json!({"ok": ok, "required": required, "origin": origin, "live": live,
             "live_head": live_head, "merge_head": merge_head, "report_head": report_head, "retry": retry,
+            "herdr_pipeline": pipeline.label(), "merge_strategy": pipeline.strategy().as_str(),
             "reasons": reasons, "warnings": warnings}),
     )
 }
@@ -1089,7 +1049,7 @@ pub fn executor_gate(
     head: &str,
     operator_config: Option<&Path>,
     gh: Gh,
-) -> Result<(), GateError> {
+) -> Result<MergeStrategy, GateError> {
     let (ok, body) = verify(&VerifyArgs {
         root: root.to_path_buf(),
         report: None,
@@ -1101,10 +1061,11 @@ pub fn executor_gate(
         operator_config: operator_config.map(Path::to_path_buf),
         scratch: None,
         strict: true,
+        direct_only: false,
         gh,
     });
     if ok {
-        Ok(())
+        Ok(MergeStrategy::of_report(&body))
     } else if body["retry"] == true {
         Err(GateError::Unavailable(body["reasons"].to_string()))
     } else {

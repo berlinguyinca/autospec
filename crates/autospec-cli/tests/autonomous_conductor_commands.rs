@@ -7040,7 +7040,7 @@ if [ "${AUTOSPEC_FOREGROUND_REAL_BRIDGE:-0}" = 1 ] && [ "$1" = pr ] && [ "$2" = 
   printf '%s\n' "$head" > "$AUTOSPEC_BRIDGE_MERGED"
   exit 0
 fi
-if [ "$1" = api ]; then exit 0; fi
+if [ "$1" = api ]; then case "$*" in *contents/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;; esac; exit 0; fi
 printf 'unexpected gh invocation: %s\n' "$*" >&2
 exit 1
 "####,

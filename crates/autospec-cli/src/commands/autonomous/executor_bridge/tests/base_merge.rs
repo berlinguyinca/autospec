@@ -5,6 +5,7 @@
 use super::support_base::{git, git_stdout, test_environment};
 use super::support_invocation::{commit_implementation, implementation_proof_fixture};
 use super::support_launch::DRAFT_ISSUE_BODY;
+use super::support_quorum::quorum_case_with_forge;
 use super::support_shim::write_executable;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::collections::BTreeMap;
@@ -107,7 +108,7 @@ fn autonomous_executor_bridge_merge_failure_resumes_from_accepted_evidence() {
                else printf '%s\\n' '{{\"number\":17,\"state\":\"OPEN\",\"isDraft\":false,\"headRefOid\":\"{head}\",\"baseRefName\":\"main\",\"mergeCommit\":null,\"body\":{body}}}'; fi\n\
                exit 0\n\
              fi\n\
-             if [ \"$1\" = 'api' ]; then exit 0; fi\n\
+             if [ \"$1\" = 'api' ]; then case \"$*\" in *contents/.herdr/*) echo 'gh: Not Found (HTTP 404)' >&2; exit 1;; esac; exit 0; fi\n\
              if [ \"$1 $2\" = 'pr merge' ]; then\n\
                case \" $* \" in *\" --match-head-commit {head} \"*) ;; *) exit 74 ;; esac\n\
                if [ -e \"$FAIL_ONCE\" ]; then rm \"$FAIL_ONCE\"; exit 73; fi\n\
@@ -536,72 +537,13 @@ fn quorum_case(
     std::path::PathBuf,
     bridge::BridgePhase,
 ) {
-    let (fixture, mut state, _snapshot, _) = implementation_proof_fixture(name);
-    commit_implementation(&state);
-    let head = git_stdout(&state.identity.worktree, &["rev-parse", "HEAD"]);
-    git(
-        &state.identity.worktree,
-        &[
-            "push",
-            "origin",
-            &format!("{head}:refs/heads/{}", state.identity.branch),
-        ],
-    );
-    state.phase = bridge::BridgePhase::ResultAccepted;
-    state.pr = Some(17);
-    state.head_oid = Some(head.clone());
-    let closeout = "## Closeout report\n";
-    state.closeout_digest = Some(autospec_core::autonomous::waterfall::sha256_hex(
-        closeout.as_bytes(),
-    ));
-    let body =
-        serde_json::to_string(&bridge::canonical_pull_request_body(&state, closeout).unwrap())
-            .unwrap();
-    let state_path = fixture.root.join("state/invocation.json");
-    bridge::write_invocation_atomic(&state_path, &state).expect("accepted state");
-    let live = live_head.unwrap_or(&head).to_string();
-    let merged = fixture.root.join("merged");
-    let gh = fixture.root.join("gh-quorum");
     let api = if gh_api_fails {
         "echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1"
     } else {
         "echo 'gh: Not Found (HTTP 404)' >&2; exit 1"
     };
-    write_executable(
-        &gh,
-        &format!(
-            "#!/bin/sh\nset -eu\n\
-             case \" $* \" in *headRefOid,url*) printf '%s\\n' '{{\"headRefOid\":\"{live}\",\"url\":\"https://github.com/o/r/pull/17\"}}'; exit 0;; esac\n\
-             if [ \"$1 $2\" = 'pr view' ]; then\n\
-               printf '%s\\n' '{{\"number\":17,\"state\":\"OPEN\",\"isDraft\":false,\"headRefOid\":\"{live}\",\"baseRefName\":\"main\",\"mergeCommit\":null,\"body\":{body}}}'\n\
-               exit 0\n\
-             fi\n\
-             if [ \"$1\" = 'api' ]; then {api}; fi\n\
-             if [ \"$1 $2\" = 'pr merge' ]; then touch \"$MERGED\"; exit 0; fi\n\
-             exit 64\n"
-        ),
-    );
-    let operator_path = operator.map(|yaml| {
-        let path = fixture.root.join("operator.yml");
-        fs::write(&path, yaml).unwrap();
-        path
-    });
-    let adapter = bridge::DraftPrAdapter {
-        // absent file: the gate must treat "no stated policy" as required
-        quorum_operator_config: Some(
-            operator_path.unwrap_or_else(|| fixture.root.join("no-such-operator.yml")),
-        ),
-        gh,
-        environment: BTreeMap::from([("MERGED".into(), merged.clone().into_os_string())]),
-    };
-    let result = bridge::admin_squash_merge_exact_with_refresh_and_admission(
-        &state_path,
-        &mut state,
-        &adapter,
-        || Ok(bridge::BridgeClaimOwnership::Refreshed { ttl_seconds: 60 }),
-        || Ok(()),
-    );
-    (result, merged, state.phase)
+    let (result, merged, phase, _asked) = quorum_case_with_forge(name, live_head, operator, api);
+    (result, merged, phase)
 }
 
 #[cfg(unix)]

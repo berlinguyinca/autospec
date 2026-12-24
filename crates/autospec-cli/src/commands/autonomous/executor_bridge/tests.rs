@@ -17,6 +17,7 @@ mod attempt_generation;
 #[cfg(target_os = "linux")]
 mod attempt_retirement;
 mod base_merge;
+mod herdr_pipeline_merge;
 #[cfg(target_os = "linux")]
 mod branch_predecessor;
 #[cfg(target_os = "linux")]
@@ -100,6 +101,7 @@ pub(super) use support_base::TEST_ENVIRONMENT;
 mod support_harness_env;
 pub(super) mod support_invocation;
 mod support_launch;
+mod support_quorum;
 mod support_review;
 mod support_process;
 mod support_shim;

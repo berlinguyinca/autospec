@@ -21,7 +21,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub(crate) mod gate;
+mod base_file;
 mod herdr;
+mod herdr_pipeline;
 
 use gate::REPORT_SOURCE;
 
@@ -300,6 +302,8 @@ fn verify_report(args: &[String], strict: bool) -> Result<i32, String> {
         operator_config: f.get("operator-config").map(PathBuf::from),
         scratch: f.get("scratch-dir").map(PathBuf::from),
         strict,
+        // Script contract 2 merges the head itself. Auto-merge support is contract 3.
+        direct_only: strict && f.get("script-version").and_then(|v| v.parse::<u32>().ok()) < Some(3),
         gh: gate::Gh::default(),
     });
     let mut body = body;

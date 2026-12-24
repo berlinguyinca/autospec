@@ -13948,7 +13948,7 @@ where
         ));
     }
     // T16: the review-quorum gate (fail closed) runs against the exact head this merge pins.
-    crate::commands::review_quorum::gate::executor_gate(
+    let strategy = crate::commands::review_quorum::gate::executor_gate(
         &state.identity.repository_path,
         &state.identity.repository,
         pull_request,
@@ -13979,7 +13979,7 @@ where
             &pull_request.to_string(),
             "--repo",
             &state.identity.repository,
-            "--admin",
+            strategy.gh_flag(),
             "--squash",
             "--match-head-commit",
             &head_oid,
@@ -13989,14 +13989,14 @@ where
         .output()
         .map_err(|error| {
             BridgeRunFailure::transient(format!(
-                "admin squash merge executor pull request: {error}"
+                "squash merge executor pull request: {error}"
             ))
         })?;
     let after = observe_pull_request(state, adapter)?;
     observed_pull_request_body_matches(&after, state)?;
     let merge_oid = match parse_observed_merge(&after, pull_request, &head_oid, &base) {
         Ok(merge_oid) => merge_oid,
-        Err(error) if !output.status.success() => {
+        Err(error) if !output.status.success() || strategy.waits_for_checks() => {
             return Err(BridgeRunFailure::transient(format!(
                 "executor merge was not observed ({error}); command: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
