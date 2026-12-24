@@ -5,7 +5,7 @@
 use super::super::{
     supervise_harness, BridgePhase, MutationSnapshot, PersistedInvocation, SupervisionOutcome,
 };
-use super::support_base::{git, git_stdout, test_environment, GitFixture};
+use super::support_base::{git, git_stdout, test_environment, write_executable, GitFixture};
 // `DirectCrashFixtureCleanup` is `#[cfg(target_os = "linux")]` in
 // support_base, and every test here that uses it already carries the same
 // gate. The import did not, so on macOS/Windows/FreeBSD it resolved to an
@@ -429,13 +429,10 @@ fn rust_commit_rejects_model_writable_hooks_without_executing_them() {
     fs::create_dir_all(&hooks).expect("hooks directory");
     let marker = fixture.root.join("hook-escaped-sandbox");
     let hook = hooks.join("pre-commit");
-    fs::write(
+    write_executable(
         &hook,
-        format!("#!/bin/sh\nprintf compromised > {}\n", marker.display()),
-    )
-    .expect("write model-controlled hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
-        .expect("make model-controlled hook executable");
+        &format!("#!/bin/sh\nprintf compromised > {}\n", marker.display()),
+    );
     git(&fixture.repo, &["config", "core.hooksPath", ".githooks"]);
 
     let error = bridge::commit_sandboxed_executor_diff(&state, "test: blocked hook escape", "")
@@ -463,13 +460,10 @@ fn rust_commit_rejects_registered_hook_symlink_into_worktree() {
     fs::create_dir_all(model_hook.parent().expect("model hook parent"))
         .expect("model hook directory");
     let marker = fixture.root.join("hook-symlink-escaped-sandbox");
-    fs::write(
+    write_executable(
         &model_hook,
-        format!("#!/bin/sh\nprintf compromised > {}\n", marker.display()),
-    )
-    .expect("write model-controlled hook");
-    fs::set_permissions(&model_hook, fs::Permissions::from_mode(0o755))
-        .expect("make model-controlled hook executable");
+        &format!("#!/bin/sh\nprintf compromised > {}\n", marker.display()),
+    );
     let common_dir = PathBuf::from(git_stdout(
         &state.identity.worktree,
         &["rev-parse", "--git-common-dir"],
@@ -509,16 +503,13 @@ fn rust_commit_rejects_model_selected_clean_filter_without_executing_it() {
     .expect("write model-controlled attributes");
     let marker = fixture.root.join("filter-escaped-sandbox");
     let filter = state.identity.worktree.join("filter.sh");
-    fs::write(
+    write_executable(
         &filter,
-        format!(
+        &format!(
             "#!/bin/sh\nprintf compromised > {}\ncat\n",
             marker.display()
         ),
-    )
-    .expect("write model-controlled filter");
-    fs::set_permissions(&filter, fs::Permissions::from_mode(0o755))
-        .expect("make model-controlled filter executable");
+    );
     git(
         &fixture.repo,
         &[

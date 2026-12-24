@@ -3,7 +3,9 @@
 // Split out of tests.rs; see the note in that file.
 
 use super::super::ResolvedBase;
-use super::support_base::{git, git_stdout, test_environment, DetachedForkedCleanup};
+use super::support_base::{
+    git, git_stdout, test_environment, write_executable, DetachedForkedCleanup,
+};
 use super::support_invocation::{commit_implementation, implementation_proof_fixture};
 use super::support_launch::DRAFT_ISSUE_BODY;
 use crate::commands::autonomous::executor_bridge as bridge;
@@ -141,9 +143,9 @@ fn autonomous_executor_bridge_reconciles_merged_existing_worktree_before_stale_p
     )
     .expect("merged observation");
     let gh = fixture.root.join("gh");
-    fs::write(
+    write_executable(
         &gh,
-        format!(
+        &format!(
             "#!/bin/sh\nset -eu\n\
              if [ \"$1 $2\" = 'pr view' ]; then cat '{}'; exit 0; fi\n\
              if [ \"$1 $2\" = 'issue view' ]; then printf '%s\\n' '{{\"labels\":[]}}'; exit 0; fi\n\
@@ -152,9 +154,7 @@ fn autonomous_executor_bridge_reconciles_merged_existing_worktree_before_stale_p
              exit 64\n",
             observation.display()
         ),
-    )
-    .expect("gh fixture");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("gh mode");
+    );
     let failpoint = fixture.root.join("merged-reconciliation-failpoint");
     let previous_path = std::env::var_os("PATH");
     let previous_claim = std::env::var_os("AUTOSPEC_TEST_EXACT_EVIDENCE_CLAIM");
@@ -289,8 +289,7 @@ fn autonomous_executor_bridge_merged_reconciliation_is_exact_and_fail_closed() {
     ));
     let observation = fixture.root.join("merged-observation.json");
     let gh = fixture.root.join("gh-merged-reconciliation");
-    fs::write(&gh, "#!/bin/sh\nset -eu\ncat \"$MERGED_OBSERVATION\"\n").expect("gh");
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("gh mode");
+    write_executable(&gh, "#!/bin/sh\nset -eu\ncat \"$MERGED_OBSERVATION\"\n");
     let adapter = bridge::DraftPrAdapter {
         quorum_operator_config: None,
         gh,
