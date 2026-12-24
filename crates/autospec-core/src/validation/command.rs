@@ -8,6 +8,7 @@ use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 use super::results::{output_digest, CheckResult};
+use super::stall_report;
 
 thread_local! {
     static FAST_VALIDATION_MODE: Cell<bool> = const { Cell::new(false) };
@@ -151,7 +152,7 @@ impl ToolCommand {
         let output = match output {
             Ok(child) => {
                 let _group_guard = register_live_group(child.id());
-                child.wait_with_output()
+                stall_report::wait_with_output(child, &id, &self.display())
             }
             Err(error) => Err(error),
         };
@@ -191,12 +192,23 @@ impl ToolCommand {
                 if let Some(mut stdin) = child.stdin.take() {
                     let _ = stdin.write_all(stdin_bytes);
                 }
-                child.wait_with_output()
+                stall_report::wait_with_output(child, &id, &self.display())
             }
             Err(error) => Err(error),
         };
 
         captured_result(id, required, &self.program, started, output)
+    }
+}
+
+impl ToolCommand {
+    /// The program and its arguments, for a person reading a log.
+    fn display(&self) -> String {
+        std::iter::once(self.program.as_os_str())
+            .chain(self.args.iter().map(OsString::as_os_str))
+            .map(OsStr::to_string_lossy)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

@@ -11,6 +11,7 @@ pub mod reference_pointer;
 pub mod repair;
 pub mod results;
 pub mod runner;
+mod stall_report;
 pub mod structural;
 pub mod structural_text;
 

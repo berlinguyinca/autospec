@@ -45,6 +45,12 @@
   check had its own process group but kept the caller's terminal, so the kernel
   stopped a check that touched it; `tests/install/test_star_prompt.sh` does.
   Checks now run in their own session with no terminal and no stdin.
+- `autospec validate` names a check command that runs longer than five minutes
+  on stderr, with its processes and their states, and repeats it every five
+  minutes. A check that never returned used to leave nothing in the log.
+- `rust-workspace-test`: 22 executor-bridge fixtures that wrote a script and ran
+  it could fail with "Text file busy" under parallel tests; they use the shared
+  `write_executable` helper now (#3495).
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
