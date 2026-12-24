@@ -262,7 +262,7 @@ Quarantine reason: {args.reason}
 
 - [ ] `{args.test}` is reproduced as flaky before implementation work starts.
 - [ ] `{args.test}` passes repeatedly after the nondeterministic path is fixed.
-- [ ] No assertion in `{args.test}` is weakened or deleted.
+- [ ] `{args.test}` still contains every assertion it had before the fix; none is weakened or deleted.
 
 ## Smoke test
 
