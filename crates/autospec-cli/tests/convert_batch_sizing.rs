@@ -171,6 +171,11 @@ fn run_pass(
         .args(extra_args)
         .current_dir(repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        // Its own build folder: cargo mixes up same-named crates in a shared one.
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", &path)
         .env("GIT_AUTHOR_NAME", "test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")

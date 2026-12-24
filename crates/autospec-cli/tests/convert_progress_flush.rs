@@ -156,6 +156,11 @@ fn decision_lines_arrive_while_the_pass_is_still_running() {
         ])
         .current_dir(&repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        // Its own build folder: cargo mixes up same-named crates in a shared one.
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", path)
         // The pass commits the converted work; the identity must not depend
         // on the ambient git config (CI runners have none).
@@ -310,6 +315,10 @@ fn the_plan_banner_names_the_held_ledger() {
         ])
         .current_dir(&repo)
         .env("LLM", "/nonexistent-llm-for-this-test")
+        .env(
+            "AUTOSPEC_CONVERT_TARGET_DIR",
+            repo.with_file_name("gate-target"),
+        )
         .env("PATH", path)
         .output()
         .expect("autospec convert runs");

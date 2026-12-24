@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # --- helper: create a temp install prefix --------------------------------
 tmpdir="$(mktemp -d /tmp/autospec-test-schemas-XXXXXX)"
-trap 'rm -rf "$tmpdir"' EXIT
+trap 'chmod -R u+w "$tmpdir" || true; rm -rf "$tmpdir"' EXIT  # installed runtimes are read-only
 
 # The installer writes skills, shell startup files and ~/.claude/CLAUDE.md. Give it
 # a home of its own; only the Rust toolchain still comes from the real one.
