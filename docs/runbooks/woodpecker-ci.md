@@ -153,7 +153,7 @@ or the two CIs test different software while both report green.
 | `ripgrep` | `sudo apt-get install ripgrep` | sha256-pinned tarball |
 | `yq` | preinstalled on the runner | sha256-pinned tarball |
 | `bats` | `sudo apt-get install bats` | cloned at its tag, verified by commit |
-| `docker compose` CLI | preinstalled on the runner | sha256-pinned standalone binary |
+| `docker compose` CLI | preinstalled on the runner | sha256-pinned Docker client and Compose plugin |
 | `ajv`, `license-checker` | npm, via `dev-bootstrap.sh` | npm, version-pinned |
 | `pytest`, `pyyaml` | `sudo apt-get install python3-…` | already in the image |
 
@@ -181,12 +181,17 @@ $ DOCKER_HOST=tcp://127.0.0.1:1 docker compose -f compose.yaml config --format j
 {"name": ..., "services": {"web": ...}}   # exit 0, daemon untouched
 ```
 
-So the requirement is the `docker` **binary**, and the standalone Compose
-plugin is one statically-linked file that publishes a sha256 beside every
-asset. Installing it makes all 22 tests pass while starting no container, so
-`ci.def`'s refusal to carry a container runtime inside an unprivileged
-Apptainer container is neither worked around nor weakened -- there is nothing
-in this change for that refusal to object to.
+The gate extracts the Docker client from the pinned Debian trixie package
+without running package scripts. It installs the pinned Compose binary under
+`$DOCKER_CONFIG/cli-plugins/docker-compose` in the CI tools directory.
+A standalone Compose binary renamed to `docker` receives the command twice
+and fails with `unknown docker command: "compose compose"`.
+The Cargo runner adds the client directory to PATH only for the two
+`runtime_resources` binaries. They use Compose to resolve configurations
+without starting a daemon. Other tests inherit the host PATH. Global client
+installation would make the cleanup and doctor probes attempt to query an
+engine that the CI image does not provide. The runner forwards all test
+arguments and returns the executable’s status.
 
 The gate verifies the digest and then runs `docker compose version` before
 any test does. A missing or corrupt binary then fails `rust-tools` with its own
