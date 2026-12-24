@@ -12,6 +12,7 @@ use super::support_base::{
 use super::support_invocation::{
     implementation_proof_fixture, persisted_invocation, reviewer_request,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::ffi::OsString;
 use std::fs;
@@ -524,11 +525,11 @@ fn autonomous_executor_bridge_automatic_reviewer_normalizer_reaps_setsid_descend
     let descendant_pid = identity[0];
     assert_eq!(descendant_pid, identity[1], "setsid was not effective");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Path::new(&format!("/proc/{descendant_pid}")).exists() && Instant::now() < deadline {
+    while !process_is_gone(&descendant_pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
-        !Path::new(&format!("/proc/{descendant_pid}")).exists(),
+        process_is_gone(&descendant_pid),
         "harness descendant leaked"
     );
     assert!(

@@ -5,6 +5,7 @@
 use super::super::{
     HarnessConfig, CLAUDE_BUILTIN_TOOLS, CLAUDE_FORBIDDEN_TOOLS, CLAUDE_LOCAL_TOOLS,
 };
+use super::support_base::write_executable;
 use super::support_base::{
     environment, installed_aliases, test_root, write_alias_table, TEST_SEQUENCE,
 };
@@ -234,9 +235,7 @@ fn autonomous_executor_bridge_rejects_dot_path_dispatcher_directory() {
     let dispatcher = std::env::current_dir()
         .expect("current directory")
         .join(&dispatcher_name);
-    fs::write(&dispatcher, "#!/bin/sh\nexit 0\n").expect("write relative dispatcher");
-    fs::set_permissions(&dispatcher, fs::Permissions::from_mode(0o755))
-        .expect("make relative dispatcher executable");
+    write_executable(&dispatcher, "#!/bin/sh\nexit 0\n");
     let env = BTreeMap::from([("PATH".to_string(), OsString::from("."))]);
 
     let error = bridge::safe_executable(Path::new(&dispatcher_name), &env)
@@ -262,9 +261,7 @@ fn autonomous_executor_bridge_rejects_empty_path_dispatcher_directory() {
     let dispatcher = std::env::current_dir()
         .expect("current directory")
         .join(&dispatcher_name);
-    fs::write(&dispatcher, "#!/bin/sh\nexit 0\n").expect("write empty-path dispatcher");
-    fs::set_permissions(&dispatcher, fs::Permissions::from_mode(0o755))
-        .expect("make empty-path dispatcher executable");
+    write_executable(&dispatcher, "#!/bin/sh\nexit 0\n");
     let env = BTreeMap::from([("PATH".to_string(), OsString::from(":"))]);
 
     let error = bridge::safe_executable(Path::new(&dispatcher_name), &env)
@@ -332,9 +329,7 @@ fn autonomous_executor_bridge_checks_temporary_candidate_before_canonicalization
         ));
     fs::create_dir_all(&safe_root).expect("create safe target root");
     let safe_target = safe_root.join("codex");
-    fs::write(&safe_target, "#!/bin/sh\nexit 0\n").expect("write safe target");
-    fs::set_permissions(&safe_target, fs::Permissions::from_mode(0o755))
-        .expect("make safe target executable");
+    write_executable(&safe_target, "#!/bin/sh\nexit 0\n");
 
     let var_tmp_root = PathBuf::from("/var/tmp").join(format!(
         "autospec-executor-candidate-{}-{sequence}",
@@ -381,9 +376,7 @@ fn autonomous_executor_bridge_checks_temporary_target_after_canonicalization() {
     ));
     fs::create_dir_all(&var_tmp_root).expect("create /var/tmp target root");
     let temporary_target = var_tmp_root.join("codex");
-    fs::write(&temporary_target, "#!/bin/sh\nexit 0\n").expect("write temporary target");
-    fs::set_permissions(&temporary_target, fs::Permissions::from_mode(0o755))
-        .expect("make temporary target executable");
+    write_executable(&temporary_target, "#!/bin/sh\nexit 0\n");
     let var_tmp_link = safe_root.join("codex");
     symlink(&temporary_target, &var_tmp_link).expect("link safe candidate to /var/tmp target");
 
@@ -396,9 +389,7 @@ fn autonomous_executor_bridge_checks_temporary_target_after_canonicalization() {
             ));
     fs::create_dir_all(&custom_tmp_root).expect("create supplied TMPDIR target root");
     let custom_tmp_target = custom_tmp_root.join("claude");
-    fs::write(&custom_tmp_target, "#!/bin/sh\nexit 0\n").expect("write supplied TMPDIR target");
-    fs::set_permissions(&custom_tmp_target, fs::Permissions::from_mode(0o755))
-        .expect("make supplied TMPDIR target executable");
+    write_executable(&custom_tmp_target, "#!/bin/sh\nexit 0\n");
     let custom_tmp_link = safe_root.join("claude");
     symlink(&custom_tmp_target, &custom_tmp_link)
         .expect("link safe candidate to supplied TMPDIR target");

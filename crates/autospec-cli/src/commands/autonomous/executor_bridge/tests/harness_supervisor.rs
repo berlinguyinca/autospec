@@ -7,6 +7,7 @@ use super::support_base::{test_environment, DetachedForkedCleanup, GitFixture};
 use super::support_invocation::{
     detach_harness_for_adoption, supervision_config, supervision_state, NonDescendantDirectFixture,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 #[cfg(target_os = "linux")]
 use nix::sys::signal::Signal;
@@ -198,10 +199,7 @@ fn autonomous_executor_bridge_dead_supervisor_cleans_live_harness_before_recover
         bridge::OwnedProcess::capture(&supervisor.birth()).expect("capture exact supervisor");
     owned.signal(Signal::SIGKILL).expect("kill only supervisor");
     for _ in 0..100 {
-        if bridge::observe_process_birth(supervisor.pid)
-            .expect("supervisor observation")
-            .is_none()
-        {
+        if process_is_gone(supervisor.pid) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -227,9 +225,7 @@ fn autonomous_executor_bridge_dead_supervisor_cleans_live_harness_before_recover
 
     assert!(error.contains("recovery"), "{error}");
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("post-cleanup harness")
-            .is_none(),
+        process_is_gone(harness.pid),
         "live harness survived dead-supervisor recovery"
     );
     assert!(!launches.exists(), "duplicate harness was launched");
@@ -287,9 +283,7 @@ fn assert_persisted_dead_supervisor_cleans_exec_replaced_harness(
         "{error}"
     );
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("post-cleanup harness")
-            .is_none(),
+        process_is_gone(harness.pid),
         "exec-replaced harness survived persisted-state recovery"
     );
 }
@@ -513,9 +507,7 @@ fn autonomous_executor_bridge_dead_supervisor_rejects_partial_exit_record() {
     assert!(error.contains("malformed"), "{error}");
     assert_eq!(state.phase, BridgePhase::Interrupted);
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("partial-record harness cleanup")
-            .is_none(),
+        process_is_gone(harness.pid),
         "partial record recovery leaked the exact harness"
     );
     let events = fs::read_to_string(event_log).expect("partial record events");

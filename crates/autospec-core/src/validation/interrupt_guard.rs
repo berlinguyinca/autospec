@@ -11,9 +11,9 @@
 //!
 //! The guard inverts the ownership:
 //!
-//! 1. Every external check is spawned in its **own process group**
-//!    (`setpgid(0, 0)` in `pre_exec`), so a terminal signal reaches
-//!    `validate` alone.
+//! 1. Every external check is spawned in its **own session**, and so its
+//!    own process group (`setsid()` in `pre_exec`), so a terminal signal
+//!    reaches `validate` alone and no check can stop on the terminal.
 //! 2. While a check is running, its process-group id is registered in a
 //!    fixed-size array of atomics. That array is the only state the signal
 //!    handler reads.
@@ -68,7 +68,7 @@ impl Drop for GroupGuard {
 }
 
 /// Registers a process group (the pid of a child that called
-/// `setpgid(0, 0)`, so pid == pgid). Blocks while every slot is held, so the
+/// `setsid()`, so pid == pgid). Blocks while every slot is held, so the
 /// termination guarantee never degrades under concurrency.
 pub fn register_group(pgid: i32) -> Option<GroupGuard> {
     if pgid <= 0 {

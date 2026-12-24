@@ -7,6 +7,7 @@ use super::support_launch::{
     automatic_review_command, direct_failure_archive_count, direct_launch_supervisor_pid,
     rewrite_direct_terminal_as_signal,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 #[cfg(target_os = "linux")]
 use nix::sys::signal::Signal;
@@ -384,7 +385,7 @@ fn autonomous_executor_bridge_spawn_cleanup_failure_persists_quarantine_identity
 
     assert_eq!(retry[0].terminal, bridge::AttemptTerminal::Exited(0));
     assert!(!launch.exists(), "{retry:?}");
-    assert!(!Path::new(&format!("/proc/{supervisor}")).exists());
+    assert!(process_is_gone(&supervisor));
 }
 
 #[cfg(target_os = "linux")]
@@ -432,8 +433,8 @@ fn autonomous_executor_bridge_descendant_capture_failure_cannot_retire_identity(
 
     assert_eq!(retry[0].terminal, bridge::AttemptTerminal::Exited(0));
     assert!(!launch.exists());
-    assert!(!Path::new(&format!("/proc/{supervisor}")).exists());
-    assert!(!Path::new(&format!("/proc/{descendant}")).exists());
+    assert!(process_is_gone(&supervisor));
+    assert!(process_is_gone(&descendant));
 }
 
 #[cfg(target_os = "linux")]
@@ -461,7 +462,7 @@ fn autonomous_executor_bridge_success_with_descendant_is_typed_cleanup_failure()
         .expect("descendant pid")
         .parse::<i32>()
         .expect("descendant pid integer");
-    let survived = nix::sys::signal::kill(nix::unistd::Pid::from_raw(descendant_pid), None).is_ok();
+    let survived = !process_is_gone(descendant_pid);
     if survived {
         let _ =
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(-descendant_pid), Signal::SIGKILL);

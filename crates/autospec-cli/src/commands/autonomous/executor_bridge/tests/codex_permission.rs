@@ -166,9 +166,7 @@ fn autonomous_executor_bridge_rejects_temporary_dispatcher_paths() {
     ));
     fs::create_dir_all(&root).expect("create unsafe dispatcher root");
     let dispatcher = root.join("codex");
-    fs::write(&dispatcher, "#!/bin/sh\nexit 0\n").expect("write dispatcher");
-    fs::set_permissions(&dispatcher, fs::Permissions::from_mode(0o755))
-        .expect("make dispatcher executable");
+    write_executable(&dispatcher, "#!/bin/sh\nexit 0\n");
     let table = write_alias_table(
         &root,
         "codex\tcodex\t--yolo\tCodex CLI\n\

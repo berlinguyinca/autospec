@@ -177,6 +177,7 @@ fn a_fresh_base_applies_and_is_not_delivered() {
 
     let out = repo.apply_3way();
     assert_eq!(out.rc, Some(0), "a clean apply exits 0");
+    assert!(repo.reverse_check(), "applying the patch changes the reverse-check result");
 }
 
 /// `patch does not apply` is real git output — but only without `--3way`. The

@@ -286,8 +286,7 @@ fn autonomous_executor_bridge_keeps_ready_inventory_outages_transient() {
     let mut prepared = prepared_draft_transaction("ready-inventory-outage");
     prepared.publish().expect("draft");
     let failing_gh = prepared.fixture.root.join("gh-inventory-outage");
-    fs::write(&failing_gh, "#!/bin/sh\nexit 42\n").expect("failing gh");
-    fs::set_permissions(&failing_gh, fs::Permissions::from_mode(0o755)).expect("failing gh mode");
+    write_executable(&failing_gh, "#!/bin/sh\nexit 42\n");
     prepared.adapter.gh = failing_gh;
     let lane = bridge::PremergeLaneIdentity::new(
         prepared.state.identity.repository.clone(),
