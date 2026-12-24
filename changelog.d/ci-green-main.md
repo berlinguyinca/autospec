@@ -55,6 +55,9 @@
   the output from the failing test on. It kept the first six lines, so a bats
   failure after test 5 was not shown. Install tests that hide `install.sh`
   output print its last lines when it fails.
+- `tests/install/test_autospec_bin_path.sh` answers the installer's Codex
+  sandbox probe with a stub. The probe cannot pass inside the CI container, so
+  `check_install_tests` failed there; the probe keeps its own test.
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
