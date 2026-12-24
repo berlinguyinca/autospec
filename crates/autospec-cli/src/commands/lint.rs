@@ -23,6 +23,8 @@ use yaml_edit::Document;
 
 use super::CommandFailure;
 
+mod reachability;
+
 pub fn run(args: &[String]) -> Result<(), CommandFailure> {
     match args {
         [] => Err(CommandFailure::diagnostic(
@@ -38,9 +40,7 @@ pub fn run(args: &[String]) -> Result<(), CommandFailure> {
             run_implementation_contract(rest)
         }
         [command, rest @ ..] if command == "spec" => run_spec(rest),
-        [command, ..] => Err(CommandFailure::diagnostic(format!(
-            "unknown autospec lint command: {command}"
-        ))),
+        [command, rest @ ..] => reachability::run_or_unknown(command, rest),
     }
 }
 
@@ -1328,7 +1328,7 @@ fn escape_json(value: &str) -> String {
 
 fn print_help() {
     println!(
-        "autospec lint\n\nUSAGE:\n    autospec lint <COMMAND>\n\nCOMMANDS:\n    issue                    Lint an issue body\n    implementation           Lint an implementation diff\n    implementation-contract  Lint issue-defined scope and regression evidence\n    spec                     Review a spec document for convention-only safety properties"
+        "autospec lint\n\nUSAGE:\n    autospec lint <COMMAND>\n\nCOMMANDS:\n    issue                    Lint an issue body\n    implementation           Lint an implementation diff\n    implementation-contract  Lint issue-defined scope and regression evidence\n    spec                     Review a spec document for convention-only safety properties\n    reachability             Report public modules nothing calls (reachability: none)"
     );
 }
 

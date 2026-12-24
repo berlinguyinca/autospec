@@ -76,7 +76,7 @@ use autospec_core::dispatch_guard::{self, CheckId, CheckReport};
 use autospec_core::dispatch_pipeline::{
     DispatchPipeline, DispatchTick, EntryState, FreshnessPolicy, LifecycleLedger, LivenessLedger,
     PipelineReport, PipelineTopology, QueueFile, SchedulingReconciliation,
-    DEFAULT_INTERVAL_SECS, DEFAULT_MAX_DISPATCH_ATTEMPTS, DEFAULT_MAX_STALE_INTERVALS,
+    DEFAULT_INTERVAL_SECS, DEFAULT_MAX_STALE_INTERVALS,
     QUEUE_ARTIFACT,
 };
 use autospec_core::procedure::{CommandResolver, Procedure, Step};
@@ -96,6 +96,7 @@ use serde::{Deserialize, Serialize};
 use super::CommandFailure;
 
 mod args;
+mod tick_tally;
 
 /// The artifact is authoritative and every hop is live.
 pub(super) const OK_EXIT: i32 = 0;
@@ -816,16 +817,14 @@ fn tick(args: &[String]) -> Result<(), CommandFailure> {
         ));
     };
 
-    let max_attempts =
-        opt_u64(args, "--max-attempts")?.unwrap_or(DEFAULT_MAX_DISPATCH_ATTEMPTS);
-    if max_attempts == 0 {
-        return Err(CommandFailure::diagnostic(
-            "--max-attempts must be greater than zero".to_string(),
-        ));
-    }
+    let max_attempts = tick_tally::max_attempts(args)?;
 
     let ledger_path = lifecycle_file(args)?;
     let mut ledger = load_lifecycle(&ledger_path)?;
+    // An entry with no staged body cannot start: it is named and tallied,
+    // never dispatched and never silently skipped (#4455).
+    let bodies = tick_tally::BodyGate::read(args, &queue, &ledger, max_attempts)?;
+    let queue = bodies.runnable(&queue);
     let report = DispatchTick::run_bounded(&queue, &ledger, max_attempts);
 
     // Record the tick's decisions before reporting them: if the ledger
@@ -838,14 +837,14 @@ fn tick(args: &[String]) -> Result<(), CommandFailure> {
     }
 
     if super::is_json(args) {
-        println!("{}", report.to_json());
+        println!("{}", bodies.json(&report));
     } else {
         // The walk summary explains the walk's outcome — required exactly
         // when a non-empty queue yields nothing eligible (#4320): a zero
         // without the partition is silence, and silence is the defect.
         let walk = WalkSummary::from_tick(&queue, &report);
         println!("{}", walk.line());
-        for line in report.lines() {
+        for line in bodies.lines(&report).into_iter().chain(report.lines()) {
             println!("{line}");
         }
         if written > 0 {
@@ -853,7 +852,7 @@ fn tick(args: &[String]) -> Result<(), CommandFailure> {
         }
     }
 
-    verdict_exit(report.stalled())
+    verdict_exit(report.stalled() || bodies.stalled(&report))
 }
 
 /// `schedule` — audit the refresh-queue schedule as a first-class component

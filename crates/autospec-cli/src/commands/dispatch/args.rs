@@ -55,6 +55,7 @@ const KNOWN_FLAGS: &[&str] = &[
     "--live-json",
     "--live-updated-at",
     "--manifest",
+    "--max-agents",
     "--max-attempts",
     "--max-intervals",
     "--method",
@@ -70,8 +71,10 @@ const KNOWN_FLAGS: &[&str] = &[
     "--registry",
     "--repo",
     "--require-step",
+    "--running",
     "--runs",
     "--source-updated-at",
+    "--spec-dir",
     "--staged",
     "--staged-at",
     "--state-file",
@@ -191,6 +194,9 @@ pub(super) fn print_help() {
     println!(
         "    --max-attempts <N>    tick: fresh dispatches without a patch tolerated before an entry is held, not redispatched (default {DEFAULT_MAX_DISPATCH_ATTEMPTS}, #4451)"
     );
+    println!("    --spec-dir <DIR>      tick: staged-spec directory; a fresh entry with no <DIR>/<n>.md is named and tallied as no-body, never dispatched (#4455)");
+    println!("    --max-agents <N>      tick: agent cap; with --running, the tally reports free slots (#4455)");
+    println!("    --running <N>         tick: agents running now (given with --max-agents)");
     println!("    --reason <TEXT>       mark hold: why the entry is blocked (required for hold)");
     println!("    --at <EPOCH>          Beat timestamp in epoch seconds (default: current time)");
     println!("    --now <EPOCH>         Evaluate against this instant instead of the clock");
