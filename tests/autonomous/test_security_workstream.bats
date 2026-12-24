@@ -321,6 +321,6 @@ JSON
     grep -q '"check_autonomous_phase2_suite"' "$catalog"
     grep -q 'BatsDirectory("tests/autonomous")' "$catalog"
     [ -f "$REPO_ROOT/tests/autonomous/test_security_workstream.bats" ]
-    grep -q 'schedule:' "$REPO_ROOT/.github/workflows/security-workstream.yml"
-    grep -q 'pull_request:' "$REPO_ROOT/.github/workflows/security-workstream.yml"
+    grep -q "bash ops/ci/woodpecker-gates.sh security-workstream" "$REPO_ROOT/.woodpecker.yml"
+    grep -q 'event: \[pull_request, manual\]' "$REPO_ROOT/.woodpecker.yml"
 }

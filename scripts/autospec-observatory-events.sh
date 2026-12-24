@@ -58,7 +58,7 @@ generate_event_id() {
   if command -v uuidgen >/dev/null 2>&1; then
     uuidgen | tr '[:upper:]' '[:lower:]'
   else
-    printf 'evt-%s-%s' "$(date -u +%Y%m%dT%H%M%SZ)" "$$"
+    printf 'evt-%s-%s-%s' "$(date -u +%Y%m%dT%H%M%SZ)" "$$" "$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   fi
 }
 

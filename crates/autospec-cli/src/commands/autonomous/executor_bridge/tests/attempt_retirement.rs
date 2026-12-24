@@ -6,6 +6,7 @@ use super::super::HarnessInvocation;
 use super::support_base::{test_environment, GitFixture};
 use super::support_invocation::shell_invocation;
 use super::support_launch::direct_launch_supervisor_pid;
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs;
 #[cfg(unix)]
@@ -148,8 +149,8 @@ fn autonomous_executor_bridge_cleanup_failure_retains_identity_until_restart_rec
 
     assert_eq!(retry[0].terminal, bridge::AttemptTerminal::Exited(0));
     assert!(!launch.exists());
-    assert!(!Path::new(&format!("/proc/{supervisor}")).exists());
-    assert!(!Path::new(&format!("/proc/{harness}")).exists());
+    assert!(process_is_gone(&supervisor));
+    assert!(process_is_gone(&harness));
     assert!(fs::read_dir(&artifact_root)
         .expect("cleanup archives")
         .flatten()
@@ -423,9 +424,7 @@ fn autonomous_executor_bridge_live_sidecar_beats_stale_completed_retirement() {
         bridge::reconcile_direct_launch(&paths, Some(&intent)).expect("reconcile current sidecar")
     );
     assert!(
-        bridge::observe_process_birth(supervisor_pid)
-            .expect("observe cleaned supervisor")
-            .is_none(),
+        process_is_gone(supervisor_pid),
         "new live sidecar was suppressed by stale retirement proof"
     );
     assert!(!paths.sinks.supervisor_identity.exists());

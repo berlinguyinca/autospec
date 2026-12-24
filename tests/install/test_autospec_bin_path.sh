@@ -24,17 +24,31 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-HOME="$TEST_HOME" \
-CARGO_HOME="$TEST_CARGO_HOME" \
-RUSTUP_HOME="$TEST_RUSTUP_HOME" \
-CARGO_TARGET_DIR="$TEST_TARGET_DIR" \
-AUTOSPEC_SCRIPTS_DIR="$TEMP_SCRIPTS_DIR" \
-AUTOSPEC_SKIP_SYSTEM_TOOLS=1 \
-AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
-AUTOSPEC_SKIP_SUPERPOWERS=1 \
-AUTOSPEC_NO_STAR_PROMPT=1 \
-CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex >/tmp/autospec-install-path.out 2>&1
+# The installer refuses a host where the Codex sandbox cannot start, which is so
+# inside a CI container. This test is about install paths, so it answers that
+# probe itself; test_codex_sandbox_dependency.sh covers the probe.
+mkdir "$TEST_HOME/stub"
+printf '#!/bin/sh\nexit 0\n' >"$TEST_HOME/stub/codex"
+chmod +x "$TEST_HOME/stub/codex"
+
+# run_install <log> [install.sh options]
+run_install() {
+    install_log="$1"; shift
+    HOME="$TEST_HOME" \
+    PATH="$TEST_HOME/stub:$PATH" \
+    CARGO_HOME="$TEST_CARGO_HOME" \
+    RUSTUP_HOME="$TEST_RUSTUP_HOME" \
+    CARGO_TARGET_DIR="$TEST_TARGET_DIR" \
+    AUTOSPEC_SKIP_SYSTEM_TOOLS=1 \
+    AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
+    AUTOSPEC_SKIP_SUPERPOWERS=1 \
+    AUTOSPEC_NO_STAR_PROMPT=1 \
+    CI=1 \
+    bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex "$@" >"$install_log" 2>&1 \
+        || { echo "FAIL: install.sh exited $?"; tail -n 5 "$install_log"; exit 1; }
+}
+
+AUTOSPEC_SCRIPTS_DIR="$TEMP_SCRIPTS_DIR" run_install /tmp/autospec-install-path.out
 
 rm -rf "$TEMP_SCRIPTS_DIR"
 
@@ -165,17 +179,7 @@ exec "/tmp/gone/autospec-autonomous.sh" status "$@"
 STALE
 chmod +x "$TEST_HOME/.autospec/bin/autospec-autonomous-status"
 
-HOME="$TEST_HOME" \
-CARGO_HOME="$TEST_CARGO_HOME" \
-RUSTUP_HOME="$TEST_RUSTUP_HOME" \
-CARGO_TARGET_DIR="$TEST_TARGET_DIR" \
-AUTOSPEC_SCRIPTS_DIR="$TEMP_SCRIPTS_DIR" \
-AUTOSPEC_SKIP_SYSTEM_TOOLS=1 \
-AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
-AUTOSPEC_SKIP_SUPERPOWERS=1 \
-AUTOSPEC_NO_STAR_PROMPT=1 \
-CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal.out 2>&1
+AUTOSPEC_SCRIPTS_DIR="$TEMP_SCRIPTS_DIR" run_install /tmp/autospec-install-heal.out --update
 
 grep -q 'heal_autonomous_operator_wrappers: healed' /tmp/autospec-install-heal.out || {
     echo "FAIL: --update did not log healed stale autonomous wrapper"
@@ -202,16 +206,7 @@ grep -q '"running":false' /tmp/autospec-autonomous-status-healed.json || {
     exit 1
 }
 
-HOME="$TEST_HOME" \
-CARGO_HOME="$TEST_CARGO_HOME" \
-RUSTUP_HOME="$TEST_RUSTUP_HOME" \
-CARGO_TARGET_DIR="$TEST_TARGET_DIR" \
-AUTOSPEC_SKIP_SYSTEM_TOOLS=1 \
-AUTOSPEC_SKIP_ECOSYSTEM_BOOTSTRAP=1 \
-AUTOSPEC_SKIP_SUPERPOWERS=1 \
-AUTOSPEC_NO_STAR_PROMPT=1 \
-CI=1 \
-bash "$SCRIPT_DIR/install.sh" --skill autospec-autonomous --harness codex --update >/tmp/autospec-install-heal-noop.out 2>&1
+run_install /tmp/autospec-install-heal-noop.out --update
 
 if grep -q 'heal_autonomous_operator_wrappers: healed' /tmp/autospec-install-heal-noop.out; then
     echo "FAIL: heal step rewrote already-correct autonomous wrapper"

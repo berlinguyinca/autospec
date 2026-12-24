@@ -208,10 +208,10 @@ dh_pushed() {
         return 0
     fi
     # Squash/rebase-merged then deleted branch: PR MERGED at exactly this HEAD.
-    if [ -n "$branch" ] && [ "$branch" != HEAD ] && command -v gh >/dev/null 2>&1; then
+    if [ -n "$branch" ] && [ "$branch" != HEAD ] && command -v gh >/dev/null 2>&1 &&
         oid="$(cd "$wt" && autospec_timeout "${AUTOSPEC_DISK_GH_TIMEOUT_SECS:-30}" gh pr list --head "$branch" --state merged --limit 5 \
-            --json headRefOid --jq '.[].headRefOid' 2>/dev/null || true)"
-        printf '%s\n' "$oid" | grep -qx "$head" && return 0
+            --json headRefOid --jq '.[].headRefOid' 2>/dev/null)"; then
+        [[ $'\n'$oid$'\n' == *$'\n'"$head"$'\n'* ]] && return 0
     fi
     # Patch-equivalent to the default branch (cherry-pick / single-commit squash).
     # cherry never lists merge commits, so require there are none, and treat a
@@ -220,8 +220,7 @@ dh_pushed() {
     merges="$(git -C "$wt" rev-list --merges "$default..HEAD" 2>/dev/null)" || return 1
     [ -z "$merges" ] || return 1
     cherry="$(git -C "$wt" cherry "$default" HEAD 2>/dev/null)" || return 1
-    printf '%s\n' "$cherry" | grep -q '^+' && return 1
-    return 0
+    [[ $cherry != +* && $cherry != *$'\n+'* ]]
 }
 
 # A linked worktree or repository nested inside $1 (often under an ignored

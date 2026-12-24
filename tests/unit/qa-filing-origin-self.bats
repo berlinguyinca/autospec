@@ -50,7 +50,7 @@ create_lines() {
 
 @test "qa-finding-to-issue labels filed issues as origin:self even when label creation fails" {
   export GH_LABEL_FAIL=1
-  finding='{"category":"code_health:test","summary":"self qa finding","evidence":"tests/unit/example.bats","file":"scripts/example.sh","status":"FAIL","remediation":"Fix it."}'
+  finding='{"category":"code_health:test","summary":"self qa finding","evidence":"'"$BATS_TEST_FILENAME"'","file":"scripts/example.sh","status":"FAIL","remediation":"Fix it."}'
 
   run bash "$QA_FINDING" --finding "$finding" --dedup-cache "$TMP/dedup.txt"
 

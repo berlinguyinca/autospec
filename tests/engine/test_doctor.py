@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from autospec_context_monitor.doctor import main
+from autospec_context_monitor.doctor import _build_checks, main
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +79,11 @@ def test_doctor_json_flag_emits_valid_json(capsys):
     out = capsys.readouterr().out
     parsed = json.loads(out)
     assert isinstance(parsed, list)
-    assert len(parsed) == 8  # one entry per check
+    # One entry per check. Derived from the check list itself: a literal
+    # count here went stale when the "herdr skip" check was added and kept
+    # the python-suites gate red on main.
+    assert len(parsed) == len(_build_checks())
+    assert [entry["check"] for entry in parsed] == [name for name, _ in _build_checks()]
     for entry in parsed:
         assert "check" in entry
         assert "result" in entry
