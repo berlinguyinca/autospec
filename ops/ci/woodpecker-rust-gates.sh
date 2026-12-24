@@ -255,11 +255,17 @@ rust_env() {
     mkdir -p "$CARGO_HOME" "$CI_TOOLS/bin"
 }
 
+# Pipeline 52 lost the whole run to seven seconds without DNS. Six retries back
+# off for about a minute; every caller checks a sha256 afterwards.
+download() {
+    curl --fail --location --silent --show-error --retry 6 --retry-all-errors "$@"
+}
+
 # Fetch one archive, verify its sha256, and unpack the named members.
 fetch_verified() {
     local url="$1" sha="$2" archive="$3"
     shift 3
-    curl --fail --location --silent --show-error "$url" --output "$archive"
+    download "$url" --output "$archive"
     printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
     tar -xzf "$archive" -C "$CI_TOOLS/bin" "$@"
 }
@@ -298,7 +304,7 @@ gate_rust_tools() {
         "$TRIVY_SHA256" "$tmp/trivy.tar.gz" trivy
 
     echo "-- gh ${GH_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
         --output "$tmp/gh.tar.gz"
     printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum --check
@@ -306,7 +312,7 @@ gate_rust_tools() {
     mv -f "$tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" "$CI_TOOLS/bin/gh"
 
     echo "-- ripgrep ${RIPGREP_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
         --output "$tmp/rg.tar.gz"
     printf '%s  %s\n' "$RIPGREP_SHA256" "$tmp/rg.tar.gz" | sha256sum --check
@@ -314,7 +320,7 @@ gate_rust_tools() {
     mv -f "$tmp/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg" "$CI_TOOLS/bin/rg"
 
     echo "-- yq ${YQ_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64.tar.gz" \
         --output "$tmp/yq.tar.gz"
     printf '%s  %s\n' "$YQ_SHA256" "$tmp/yq.tar.gz" | sha256sum --check
@@ -322,7 +328,7 @@ gate_rust_tools() {
     mv -f "$tmp/yq_linux_amd64" "$CI_TOOLS/bin/yq"
 
     echo "-- Semgrep 1.173.0 (pinned wheel)"
-    curl --fail --location --silent --show-error \
+    download \
         "https://files.pythonhosted.org/packages/$SEMGREP_PYPI_PATH/$SEMGREP_WHEEL" \
         --output "$tmp/$SEMGREP_WHEEL"
     printf '%s  %s\n' "$SEMGREP_SHA256" "$tmp/$SEMGREP_WHEEL" | sha256sum --check
@@ -332,14 +338,14 @@ gate_rust_tools() {
     "$CI_TOOLS/bin/semgrep" --version
 
     echo "-- Docker CLI (client only)"
-    curl --fail --location --silent --show-error --retry 3 \
+    download \
         "https://download.docker.com/linux/debian/dists/trixie/pool/stable/amd64/docker-ce-cli_${DOCKER_CLI_VERSION}_amd64.deb" \
         --output "$tmp/docker-cli.deb"
     printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/docker-cli.deb" | sha256sum --check
     dpkg-deb -x "$tmp/docker-cli.deb" "$tmp/docker-cli"
     install -Dm0755 "$tmp/docker-cli/usr/bin/docker" "$AUTOSPEC_COMPOSE_TOOLS/docker"
     echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
         --output "$tmp/docker-compose"
     printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check

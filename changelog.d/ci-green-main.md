@@ -62,6 +62,8 @@
   installer asks nothing when `CI` is set, so the test could not pass in CI.
 - Executor-bridge tests no longer report an exited orphan as leaked while init
   has yet to reap it. An unreaped child of the process under test still fails.
+- Woodpecker `rust-tools` retries every download for about a minute. A short
+  DNS failure ended the run.
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
