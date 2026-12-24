@@ -10,6 +10,7 @@ use super::support_base::{
 use super::support_invocation::{
     detach_harness_for_adoption, supervision_config, supervision_state, NonDescendantDirectFixture,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 #[cfg(target_os = "linux")]
 use nix::sys::signal::Signal;
@@ -261,13 +262,13 @@ fn autonomous_executor_bridge_adopted_errors_are_structured_and_cleaned() {
         assert!(state.process.is_none());
         for pid in [supervisor_pid.to_string(), descendant] {
             for _ in 0..40 {
-                if !Path::new(&format!("/proc/{pid}")).exists() {
+                if process_is_gone(&pid) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(
-                !Path::new(&format!("/proc/{pid}")).exists(),
+                process_is_gone(&pid),
                 "adopted process {pid} survived {name} failure"
             );
         }
@@ -321,7 +322,7 @@ fn autonomous_executor_bridge_cursor_failure_is_structured_and_cleaned() {
     .expect_err("invalid cursor must fail closed");
 
     assert!(error.contains("cursor"), "{error}");
-    assert!(!Path::new(&format!("/proc/{supervisor_pid}")).exists());
+    assert!(process_is_gone(&supervisor_pid));
     let events = fs::read_to_string(event_log).expect("structured cursor error");
     assert!(
         events.contains("\"event\":\"child_supervision_error\""),

@@ -12,6 +12,7 @@ use super::support_base::{
 use super::support_invocation::{
     detach_harness_for_adoption, shell_invocation, supervision_config, supervision_state,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs::{self, OpenOptions};
 use std::process::Command;
@@ -197,18 +198,13 @@ fn autonomous_executor_bridge_parent_setup_failures_reap_supervisor_and_harness(
                 continue;
             }
             for _ in 0..100 {
-                if bridge::observe_process_birth(pid)
-                    .expect("observe failed launch")
-                    .is_none()
-                {
+                if process_is_gone(pid) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(
-                bridge::observe_process_birth(pid)
-                    .expect("final failed launch observation")
-                    .is_none(),
+                process_is_gone(pid),
                 "post-fork setup failure leaked PID {pid}"
             );
         }
@@ -246,9 +242,7 @@ fn autonomous_executor_bridge_capture_failure_retries_interrupted_exact_reap() {
     assert!(state.supervisor.is_none());
     assert!(state.process.is_none());
     assert!(
-        bridge::observe_process_birth(supervisor)
-            .expect("observe reaped supervisor")
-            .is_none(),
+        process_is_gone(supervisor),
         "EINTR retry did not reap the exact direct child"
     );
 }
@@ -324,9 +318,7 @@ fn autonomous_executor_bridge_capture_and_reap_failure_retains_exact_quarantine(
     );
     assert!(!launches.exists(), "capture failure released the harness");
     assert!(
-        bridge::observe_process_birth(supervisor)
-            .expect("final supervisor observation")
-            .is_none(),
+        process_is_gone(supervisor),
         "fixture cleanup left the supervisor"
     );
 }
@@ -426,18 +418,13 @@ fn autonomous_executor_bridge_fixture_cleanup_is_armed_before_identity_observati
     let _ = child.wait();
 
     for _ in 0..100 {
-        if bridge::observe_process_birth(pid)
-            .expect("observe fixture after panic")
-            .is_none()
-        {
+        if process_is_gone(pid) {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        bridge::observe_process_birth(pid)
-            .expect("final fixture observation")
-            .is_none(),
+        process_is_gone(pid),
         "observer panic leaked the spawned fixture"
     );
 }

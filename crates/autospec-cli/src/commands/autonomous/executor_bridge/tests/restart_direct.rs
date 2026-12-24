@@ -3,6 +3,7 @@
 // Split out of tests.rs; see the note in that file.
 
 use super::support_base::{test_environment, write_executable, GitFixture};
+use super::support_process::process_is_gone;
 // `DirectCrashFixtureCleanup` is `#[cfg(target_os = "linux")]` in
 // support_base, and every test here that uses it already carries the same
 // gate. The import did not, so on macOS/Windows/FreeBSD it resolved to an
@@ -217,8 +218,7 @@ fn autonomous_executor_bridge_restart_reaps_exact_crashed_parent_group_before_re
         Duration::from_secs(5),
     )
     .expect("recovery must reap the old group before retry");
-    let old_group_survived =
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(old_pid), None).is_ok();
+    let old_group_survived = !process_is_gone(old_pid);
     if old_group_survived {
         let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(-old_pid), Signal::SIGKILL);
     }
@@ -350,15 +350,11 @@ fn autonomous_executor_bridge_cleanup_precedes_executable_validation() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(
-        bridge::observe_process_birth(supervisor.pid)
-            .expect("observe old supervisor")
-            .is_none(),
+        process_is_gone(supervisor.pid),
         "supervisor survived pre-validation cleanup"
     );
     assert!(
-        bridge::observe_process_birth(harness.pid)
-            .expect("observe old harness")
-            .is_none(),
+        process_is_gone(harness.pid),
         "harness survived pre-validation cleanup"
     );
     assert!(!launch.exists(), "retired launch identity survived cleanup");

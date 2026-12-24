@@ -9,6 +9,7 @@ use super::support_base::{test_environment, DetachedSupervisorCleanup, GitFixtur
 use super::support_invocation::{
     detach_harness_for_adoption, shell_invocation, supervision_config, supervision_state,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs;
 #[cfg(unix)]
@@ -72,9 +73,7 @@ fn autonomous_executor_bridge_sidecar_only_writer_is_cleaned_before_fresh_launch
         "fresh"
     );
     assert!(
-        bridge::observe_process_birth(old_harness.pid)
-            .expect("old writer liveness")
-            .is_none(),
+        process_is_gone(old_harness.pid),
         "sidecar-only writer survived cleanup"
     );
 }
@@ -288,9 +287,7 @@ fn autonomous_executor_bridge_adopts_fast_exit_after_harness_identity_disappears
 
     assert_eq!(outcome, SupervisionOutcome::Exited { exit_code: 0 });
     assert!(
-        bridge::observe_process_birth(supervisor.pid)
-            .expect("final supervisor observation")
-            .is_none(),
+        process_is_gone(supervisor.pid),
         "process-only fast exit left the stable supervisor alive"
     );
     assert!(state.supervisor.is_none());
@@ -474,7 +471,7 @@ fn autonomous_executor_bridge_partial_adoption_error_cleans_captured_supervisor_
         .to_string();
     for pid in [supervisor.to_string(), harness.to_string(), descendant] {
         assert!(
-            !Path::new(&format!("/proc/{pid}")).exists(),
+            process_is_gone(&pid),
             "partial adoption leaked owned PID {pid}"
         );
     }
