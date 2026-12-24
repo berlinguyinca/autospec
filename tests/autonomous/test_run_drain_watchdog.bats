@@ -324,18 +324,18 @@ EOF
   grep -q "stalled after 1s with no output" "$TEST_TMP/drain-kill.out"
   [ -f "$HOME/codex.pid" ]
   [ -f "$HOME/term-resistant.pid" ]
-  # kill -0 succeeds against an unreaped zombie (#4429): gone means no /proc
-  # entry or state Z.
+  # kill -0 succeeds on an unreaped zombie (#4429): gone is no entry, or Z.
   tr_state="$(sed 's/^.*) //' "/proc/$(cat "$HOME/term-resistant.pid")/stat" 2>/dev/null | awk '{print $1}')"
   [ "$tr_state" = "Z" ] || [ -z "$tr_state" ]
   # No live member may remain in the codex process group: kill -0 on a group
   # succeeds while even one unreaped zombie member lingers, so count
-  # non-zombie members from /proc (final statement — the verdict).
-  awk -v pg="$(cat "$HOME/codex.pid")" '
+  # non-zombie members from /proc (final statement — the verdict). Through cat:
+  # awk itself exits 2 when a process listed by the glob is gone by the read.
+  cat /proc/[0-9]*/stat 2>/dev/null | awk -v pg="$(cat "$HOME/codex.pid")" '
       { s = $0; sub(/^.*) /, "", s); split(s, a, " ");
         if (a[3] == pg && a[1] != "Z") live = 1 }
       END { exit live ? 1 : 0 }
-  ' /proc/[0-9]*/stat 2>/dev/null
+  '
 }
 
 @test "run-drain: delegates tree teardown to the shared process-tree reaper" {
