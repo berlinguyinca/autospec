@@ -79,6 +79,21 @@ fn build_output_and_vcs_metadata_are_not_counted() {
 }
 
 #[test]
+fn test_scratch_clones_are_not_counted() {
+    // The disk-hygiene bats fixtures clone the repository under the gitignored
+    // .test-tmp/. CI runs them beside this scan in one checkout, so a clone
+    // counted here reports every shell file in the repository a second time.
+    let tmp = Tmp::new("scratch");
+    write(tmp.path(), "run.sh", "echo a\n");
+    write(
+        tmp.path(),
+        ".test-tmp/gc.x/primary/run.sh",
+        "echo a\necho b\n",
+    );
+    assert_eq!(measure(tmp.path()).unwrap().total_lines(), 1);
+}
+
+#[test]
 fn files_without_a_counted_extension_are_ignored() {
     let tmp = Tmp::new("t");
     write(tmp.path(), "a.rs", "fn main() {}\n");

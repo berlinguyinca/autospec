@@ -574,7 +574,7 @@ fn run_commands(
 ) -> CheckResult {
     let mut results = Vec::new();
     for command in commands {
-        let result = command.execute_in(id, required, root);
+        let result = command.execute_named(id, required, root);
         let failed = result.is_failure();
         results.push(result);
         if failed {

@@ -1,18 +1,17 @@
 #!/bin/bash
 # The GitHub Actions `build-test` job, as Woodpecker runs it.
 #
-# SOURCED BY ops/ci/woodpecker-gates.sh, never run on its own -- it uses that
-# file's step() helper and its `set -euo pipefail`, and it is that file which
-# dispatches gate names. Run a gate the documented way:
-#
-#   bash ops/ci/woodpecker-gates.sh rust-clippy rust-workspace-test
-#
-# It is a SEPARATE FILE only because of the file-size ratchet this repository
-# gates on: woodpecker-gates.sh is under the 600-line limit and adding these
-# 300-odd lines to it would push it over, which the ratchet refuses -- the
-# gate's own advice being that extracting into a sibling file is the cheapest
-# cut. The split follows a real seam: everything here is one GitHub Actions
-# job, and everything there is the TeamCity migration.
+# Sourced by woodpecker-gates.sh, except when Cargo invokes the test runner.
+# Only the Compose fixtures need a client. Other binaries inherit the actual
+# host PATH so resource discovery can distinguish Docker hosts from this SIF.
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == run-test-binary ]]; then
+    shift
+    case "${1##*/}" in
+        runtime_resources-*) export PATH="${AUTOSPEC_COMPOSE_TOOLS:?}:$PATH" ;;
+    esac
+    exec "$@"
+fi
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # THE RUST build-test JOB
@@ -90,9 +89,13 @@ RIPGREP_SHA256=4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
 # with yq, and the suite reports only `[ "$status" -eq 0 ]' failed.
 YQ_VERSION=4.47.1
 YQ_SHA256=7583d471d9bfe88e32005e9d287952382df0469135f691e044443f610d707f4d
-# The Compose CLI the 22 workspace tests need (#4739). It is the `docker`
-# BINARY, not a container runtime: `compose config` resolves YAML client-side.
-# Digest is the release's own .sha256 for docker-compose-linux-x86_64.
+# The Linux x86-64 wheel for Semgrep 1.173.0 from PyPI.
+SEMGREP_WHEEL=semgrep-1.173.0-cp310.cp311.cp312.cp313.cp314.py310.py311.py312.py313.py314-none-manylinux_2_34_x86_64.whl
+SEMGREP_PYPI_PATH=32/ea/dbcdc05e4954be743f8f87a8feb41eabd3a2d13bd34687bfaae864a2c315
+SEMGREP_SHA256=cb21aa06246bdd79d3e9e7f9118ec7baecb1be39cf89c46e07af13b4128d7b79
+# Pin the Debian trixie client package and its Compose plugin separately.
+DOCKER_CLI_VERSION='29.9.3-1~debian.13~trixie'
+DOCKER_CLI_SHA256=d75fe7383c11d1399736f937b2146019f0b38801c96358664dd3c85ca97188f0
 COMPOSE_VERSION=5.8.1
 COMPOSE_SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
 # bats-core publishes no binary asset and a GitHub source-archive tarball is
@@ -235,10 +238,11 @@ rust_locale() {
 rust_env() {
     rust_locale
     rust_home
-    # $HOME/.local/bin is exactly where build-test puts its pinned tools, and
-    # it is outside the checkout, which is what keeps the repository scans
-    # measuring this repository.
+    # Keep tools and plugin discovery outside the checkout.
+    export DOCKER_CONFIG="$HOME/.local/docker-config"
     CI_TOOLS="$HOME/.local"
+    export AUTOSPEC_COMPOSE_TOOLS="$CI_TOOLS/compose-tools"
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="bash $PWD/ops/ci/woodpecker-rust-gates.sh run-test-binary"
     # Node-local scratch, outside the checkout: cargo has no opinion about
     # temporary storage, and the registry is read hard during a build.
     CARGO_HOME="${TMPDIR:-/tmp}/autospec-ci-cargo-${CI_PIPELINE_NUMBER:-$$}"
@@ -251,11 +255,17 @@ rust_env() {
     mkdir -p "$CARGO_HOME" "$CI_TOOLS/bin"
 }
 
+# Pipeline 52 lost the whole run to seven seconds without DNS. Six retries back
+# off for about a minute; every caller checks a sha256 afterwards.
+download() {
+    curl --fail --location --silent --show-error --retry 6 --retry-all-errors "$@"
+}
+
 # Fetch one archive, verify its sha256, and unpack the named members.
 fetch_verified() {
     local url="$1" sha="$2" archive="$3"
     shift 3
-    curl --fail --location --silent --show-error "$url" --output "$archive"
+    download "$url" --output "$archive"
     printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
     tar -xzf "$archive" -C "$CI_TOOLS/bin" "$@"
 }
@@ -294,7 +304,7 @@ gate_rust_tools() {
         "$TRIVY_SHA256" "$tmp/trivy.tar.gz" trivy
 
     echo "-- gh ${GH_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
         --output "$tmp/gh.tar.gz"
     printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum --check
@@ -302,57 +312,45 @@ gate_rust_tools() {
     mv -f "$tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" "$CI_TOOLS/bin/gh"
 
     echo "-- ripgrep ${RIPGREP_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
         --output "$tmp/rg.tar.gz"
     printf '%s  %s\n' "$RIPGREP_SHA256" "$tmp/rg.tar.gz" | sha256sum --check
     tar -xzf "$tmp/rg.tar.gz" -C "$tmp" "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
     mv -f "$tmp/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg" "$CI_TOOLS/bin/rg"
 
-    # SEMGREP IS NOT INSTALLED, AND NOTHING HERE PRETENDS IT IS.
-    #
-    # build-test pins semgrep as a DOCKER IMAGE DIGEST
-    # (semgrep/semgrep@sha256:44dd022c...) and puts a `docker run` wrapper on
-    # PATH. There is no docker in this image -- ci.def refuses it deliberately
-    # -- and a container runtime is the only way to run that exact artifact.
-    #
-    # The alternatives were considered and rejected, not overlooked:
-    #   * `pip install semgrep==1.173.0` is a DIFFERENT artifact with no
-    #     digest pin. Substituting it silently would mean the two CIs scan
-    #     with different software while both say semgrep.
-    #   * A shim on PATH that satisfies `command -v semgrep` would turn the
-    #     tests that require it green by fabrication. That is the one thing a
-    #     migration must never do.
-    #
-    # So semgrep is absent, the gates that need it are named in the PR body
-    # and in the issue linked from it, and TeamCity is not involved either
-    # way -- this is a GitHub Actions job, and GitHub keeps asserting it.
     echo "-- yq ${YQ_VERSION}"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64.tar.gz" \
         --output "$tmp/yq.tar.gz"
     printf '%s  %s\n' "$YQ_SHA256" "$tmp/yq.tar.gz" | sha256sum --check
     tar -xzf "$tmp/yq.tar.gz" -C "$tmp" ./yq_linux_amd64
     mv -f "$tmp/yq_linux_amd64" "$CI_TOOLS/bin/yq"
 
-    echo "-- semgrep: NOT INSTALLED (pinned as a docker image; no docker here)"
+    echo "-- Semgrep 1.173.0 (pinned wheel)"
+    download \
+        "https://files.pythonhosted.org/packages/$SEMGREP_PYPI_PATH/$SEMGREP_WHEEL" \
+        --output "$tmp/$SEMGREP_WHEEL"
+    printf '%s  %s\n' "$SEMGREP_SHA256" "$tmp/$SEMGREP_WHEEL" | sha256sum --check
+    python3 -m venv "$CI_TOOLS/semgrep-venv"
+    "$CI_TOOLS/semgrep-venv/bin/pip" install --disable-pip-version-check --quiet "$tmp/$SEMGREP_WHEEL"
+    ln -sfn "$CI_TOOLS/semgrep-venv/bin/semgrep" "$CI_TOOLS/bin/semgrep"
+    "$CI_TOOLS/bin/semgrep" --version
 
-    # The Compose CLI for the 22 workspace tests #4739 filed: the `docker`
-    # BINARY resolved.rs shells out to, not a runtime. `compose config` parses
-    # YAML; it never reaches a daemon, so ci.sif's refusal to carry a runtime
-    # is untouched. See docs/runbooks/woodpecker-ci.md.
+    echo "-- Docker CLI (client only)"
+    download \
+        "https://download.docker.com/linux/debian/dists/trixie/pool/stable/amd64/docker-ce-cli_${DOCKER_CLI_VERSION}_amd64.deb" \
+        --output "$tmp/docker-cli.deb"
+    printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/docker-cli.deb" | sha256sum --check
+    dpkg-deb -x "$tmp/docker-cli.deb" "$tmp/docker-cli"
+    install -Dm0755 "$tmp/docker-cli/usr/bin/docker" "$AUTOSPEC_COMPOSE_TOOLS/docker"
     echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
-    curl --fail --location --silent --show-error \
+    download \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
         --output "$tmp/docker-compose"
     printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
-    install -m 0755 "$tmp/docker-compose" "$CI_TOOLS/bin/docker"
-    # Fail loudly HERE rather than letting 22 tests fail with
-    # NORMALIZE_COMPOSE_CONFIG_EXEC three gates later.
-    "$CI_TOOLS/bin/docker" compose version >/dev/null 2>&1 || {
-        echo "FATAL: compose CLI will not run; 22 compose tests would fail" >&2
-        exit 1
-    }
+    install -Dm0755 "$tmp/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
+    "$AUTOSPEC_COMPOSE_TOOLS/docker" compose version
 
     echo "-- bats ${BATS_TAG}, ajv-cli ${AJV_CLI_VERSION}, license-checker ${LICENSE_CHECKER_VERSION}"
     # The GitHub job apt-installs bats and npm-installs the other two through
@@ -367,7 +365,7 @@ gate_rust_tools() {
     # Symlinking them into the one directory already on PATH keeps every
     # later gate's environment a single entry, and keeps dev-bootstrap.sh's
     # `command -v ajv` answering.
-    npm install --silent --no-fund --no-audit --prefix "$CI_TOOLS" \
+    npm install --loglevel=error --no-fund --no-audit --prefix "$CI_TOOLS" \
         "ajv-cli@${AJV_CLI_VERSION}" "license-checker@${LICENSE_CHECKER_VERSION}"
     ln -sf "$CI_TOOLS/node_modules/.bin/ajv" "$CI_TOOLS/bin/ajv"
     ln -sf "$CI_TOOLS/node_modules/.bin/license-checker" "$CI_TOOLS/bin/license-checker"

@@ -8,10 +8,11 @@ evidence before any security remediation is accepted.
 
 ## Cadence and per-PR scans
 
-`.github/workflows/security-workstream.yml` runs on every pull request and on a
-weekly schedule. The PR path scans the diff against `origin/main`; the scheduled
-path scans the tree. Both write ranked JSONL under `.autospec/security/` so the
-same evidence can feed issue creation or merge gates.
+The `security-workstream` step of `.woodpecker.yml` runs on every pull request
+and on every push to `main`. The PR path scans the diff against the base branch;
+the `main` path scans the tree. Both write ranked JSONL under
+`.autospec/security/` so the same evidence can feed issue creation or merge
+gates. The GitHub Actions workflow that did this on a weekly schedule is retired.
 
 To isolate the deterministic Rust `unsafe` comparison from external scanners,
 pass the merge base to `rank`:

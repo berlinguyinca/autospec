@@ -1,3 +1,4 @@
+# One-time reconciliation for the 11 inherited entries measured on main at 4c6b818e53f9.
 # Deliberate raises (issue #4429): observable assertions and zombie-aware
 # liveness predicates are inherently longer than the silent no-op `! cmd`
 # forms they replace. Each raise below is the fix itself, not rewrite
@@ -46,7 +47,7 @@ mutation-adapters/stryker.sh 92
 # It replaces seven TeamCity configurations that were not in this repository
 # at all, so the shell surface it ADDS here is smaller than the shell surface
 # it brings under version control.
-ops/ci/woodpecker-gates.sh 528
+ops/ci/woodpecker-gates.sh 550
 ops/ci/woodpecker-rust-gates.sh 468
 packages/cli/scripts/init.sh 54
 packages/cli/scripts/install.sh 47
@@ -55,7 +56,7 @@ packages/cli/scripts/uninstall.sh 74
 packages/cli/scripts/upgrade.sh 59
 scripts/accessibility-workstream.sh 360
 scripts/apply-memory-tags.sh 145
-scripts/architecture-fitness.sh 287
+scripts/architecture-fitness.sh 300
 scripts/assemble-impl-prompt.sh 186
 scripts/audit-suppressions.sh 380
 scripts/autonomous-control-channel.sh 338
@@ -262,7 +263,7 @@ scripts/derive-trio.sh 178
 scripts/dev-bootstrap.sh 168
 scripts/discover-model-supply.sh 282
 scripts/discover-quality-commands.sh 140
-scripts/disk-hygiene.sh 409
+scripts/disk-hygiene.sh 408
 scripts/dispatch-implementer.sh 202
 scripts/dogfood-adapter-doc-drift.sh 111
 scripts/dogfood-adapter-lint.sh 63
@@ -301,6 +302,8 @@ scripts/generate-validation-matrix.sh 207
 scripts/groom-fill.sh 97
 scripts/groom-reconcile.sh 81
 scripts/groom-validate.sh 33
+scripts/hive/convert-cron.sh 167
+scripts/hive/convert-precheck.sh 57
 scripts/install-implementer-precommit.sh 87
 scripts/interrogation-ledger.sh 263
 scripts/issue-snapshot.sh 135
@@ -369,7 +372,7 @@ scripts/project-board-resolve.sh 243
 scripts/project-board-writeback.sh 185
 scripts/project-ship.sh 257
 scripts/promote-eligibility.sh 247
-scripts/qa-brute-force-sweep.sh 767
+scripts/qa-brute-force-sweep.sh 1019
 scripts/qa-bug-class-sweep.sh 242
 scripts/qa-cluster-coverage.sh 119
 scripts/qa-cluster-dispatch.sh 158
@@ -402,7 +405,7 @@ scripts/self-enforce-qa.sh 170
 scripts/simplify-guard.sh 127
 scripts/sizing-check.sh 89
 scripts/skill-token-report.sh 163
-scripts/stack-guard.sh 123
+scripts/stack-guard.sh 197
 scripts/sweep-area-dispatch.sh 86
 scripts/technical-debt-workstream.sh 311
 scripts/test-failures-baseline.sh 400
@@ -815,7 +818,7 @@ tests/agent-env-install.bats 56
 tests/agent-env.bats 180
 tests/agent-env-wrapper.bats 160
 tests/agents-md/test_subagent_matrix.bats 102
-tests/architecture-fitness/test_fitness_engine.bats 171
+tests/architecture-fitness/test_fitness_engine.bats 209
 tests/assemble-impl-prompt.bats 101
 tests/audit-suppressions.bats 241
 tests/autonomous/test_accessibility_workstream.bats 93
@@ -1122,6 +1125,7 @@ tests/harmonize/test_variants.bats 202
 tests/harness-runtime-alias-generation.bats 44
 tests/heartbeat-env-unify.bats 41
 tests/heartbeat.bats 310
+tests/hive-convert-cron.bats 90
 tests/inject-relevant-memory.bats 127
 tests/install-expansion.bats 320
 tests/install-implementer-precommit.bats 112
@@ -1247,7 +1251,7 @@ tests/resolve-spec-supersession.bats 124
 tests/resume/test_resume_scan.bats 478
 tests/resume/test_run_registry.bats 103
 tests/resume/test_supervisor.bats 245
-tests/resume/test_watchdog_gc.bats 128
+tests/resume/test_watchdog_gc.bats 127
 tests/reuse-lens/test_interrogation_ledger.bats 197
 tests/reviewer/test_reuse_lens.bats 246
 tests/route-decide-allowlist.bats 141
@@ -1287,7 +1291,7 @@ tests/smoke/validation-affected.bats 6
 tests/smoke/validation-matrix.sh 67
 tests/smoke/watchdog-linked-pr-liveness.bats 7
 tests/smoke/worktree-env-reset.bats 8
-tests/stack-guard.bats 124
+tests/stack-guard.bats 232
 tests/sweep/test_sweep_area_dispatch.bats 131
 tests/telemetry-summary.bats 74
 tests/test-failures-baseline.bats 210
@@ -1346,9 +1350,9 @@ tests/unit/persona-catalog.bats 97
 tests/unit/persona-overlay-select.bats 124
 tests/unit/proxy-direct-borrow-lifetime.bats 30
 tests/unit/qa-brute-force-sweep-dedupe.bats 453
-tests/unit/qa-brute-force-sweep-precision.bats 143
+tests/unit/qa-brute-force-sweep-precision.bats 458
 tests/unit/qa-filing-origin-self.bats 78
-tests/unit/qa-function-ranges-string-literals.bats 153
+tests/unit/qa-function-ranges-string-literals.bats 150
 tests/unit/skill-installer-flag-surface.bats 46
 tests/unit/test_agents_md_guardian_contract.bats 103
 tests/unit/test_apply_memory_tags.bats 170
@@ -1462,6 +1466,7 @@ tests/verify-finding.bats 154
 tests/verify-harness-setup.bats 64
 tests/verify-voter-vendor.bats 145
 tests/website-quality/website-quality-history.bats 51
+tests/woodpecker-python-floor.bats 98
 tests/worker-liveness.bats 73
 tests/worktree-guard/test_assert.bats 154
 tests/worktree-guard/test_base_branch_override.bats 156

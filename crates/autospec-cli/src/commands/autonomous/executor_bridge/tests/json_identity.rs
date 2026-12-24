@@ -15,6 +15,8 @@ use super::support_invocation::persisted_invocation;
 use super::support_invocation::{
     detach_harness_for_adoption, supervision_config, supervision_state,
 };
+#[cfg(target_os = "linux")]
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs;
 #[cfg(unix)]
@@ -441,13 +443,13 @@ fn autonomous_executor_bridge_adopts_daemonizing_success_and_failure() {
             .trim()
             .to_string();
         for _ in 0..40 {
-            if !Path::new(&format!("/proc/{descendant}")).exists() {
+            if process_is_gone(&descendant) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(
-            !Path::new(&format!("/proc/{descendant}")).exists(),
+            process_is_gone(&descendant),
             "adopted daemon survived exact pidfd cleanup"
         );
         let events = fs::read_to_string(&event_log).expect("adopted events");

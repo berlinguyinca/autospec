@@ -252,7 +252,7 @@ load_issue_meta() { . "$TIMEOUT_SH"; load_watchdog_fn issue_meta; WATCHDOG_GC_GH
     head="$(git -C "$wt" rev-parse HEAD)"
     _gc_unchanged_since "$wt" "$head"
     echo late > "$wt/late.txt"
-    ! _gc_unchanged_since "$wt" "$head"
+    if _gc_unchanged_since "$wt" "$head"; then false; else [ "$?" -eq 1 ]; fi
     rm "$wt/late.txt"
     _gc_unchanged_since "$wt" "$head"
     commit_unpushed "$wt"
@@ -263,6 +263,6 @@ load_issue_meta() { . "$TIMEOUT_SH"; load_watchdog_fn issue_meta; WATCHDOG_GC_GH
 @test "docs and script header describe cleanup-enabled and the watchdog GC opt-out truthfully" {
     grep -q 'cleanup-enabled' "$DH"
     grep -q 'cleanup-enabled' "$ROOT/docs/disk-hygiene.md"
-    ! grep -q 'AUTOSPEC_DISK_CLEANUP=off  *no automatic worktree cleanup' "$DH"
+    if grep -q 'AUTOSPEC_DISK_CLEANUP=off  *no automatic worktree cleanup' "$DH"; then false; else [ "$?" -eq 1 ]; fi
     ! grep -qE '^\| Everything \| \| `AUTOSPEC_DISK_HYGIENE=off` \|' "$ROOT/docs/disk-hygiene.md"
 }

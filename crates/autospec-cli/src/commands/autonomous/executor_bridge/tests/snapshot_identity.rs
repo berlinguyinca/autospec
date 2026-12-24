@@ -13,6 +13,7 @@ use super::support_base::{
 use super::support_invocation::{
     persisted_invocation, shell_invocation, supervision_config, supervision_state,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 #[cfg(target_os = "linux")]
 use nix::sys::signal::Signal;
@@ -59,7 +60,7 @@ fn autonomous_executor_bridge_stall_cleans_exact_process_group_nonterminally() {
         .trim()
         .to_string();
     assert!(
-        !Path::new(&format!("/proc/{descendant}")).exists(),
+        process_is_gone(&descendant),
         "stalled descendant survived exact process-group cleanup"
     );
 }

@@ -148,8 +148,8 @@ try {
     var ajvBin = process.env.AJV_BIN || '';
     if (ajvBin) {
       try {
-        var real = fs.realpathSync(ajvBin);
-        paths.unshift(path.join(path.dirname(path.dirname(real)), 'node_modules', 'ajv', 'dist', '2020'));
+        var pkg = path.dirname(path.dirname(fs.realpathSync(ajvBin)));
+        paths.unshift(path.join(pkg, 'node_modules', 'ajv', 'dist', '2020'), path.join(pkg, '..', 'ajv', 'dist', '2020'));
       } catch(e0) {}
     }
     for (var i = 0; i < paths.length; i++) {

@@ -11,6 +11,7 @@ use super::support_invocation::{
     detach_harness_for_adoption, persisted_invocation, shell_invocation, supervision_config,
     supervision_state,
 };
+use super::support_process::process_is_gone;
 use crate::commands::autonomous::executor_bridge as bridge;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -273,9 +274,7 @@ fn autonomous_executor_bridge_process_only_restart_proves_and_cleans_parent_supe
 
     assert_eq!(outcome, SupervisionOutcome::Stalled);
     assert!(
-        bridge::observe_process_birth(supervisor_pid)
-            .expect("observe cleaned supervisor")
-            .is_none(),
+        process_is_gone(supervisor_pid),
         "legacy parent supervisor survived restart cleanup"
     );
 }
@@ -350,7 +349,7 @@ fn autonomous_executor_bridge_inherited_pipe_writer_blocks_success_and_is_cleane
         .trim()
         .to_string();
     assert!(
-        !Path::new(&format!("/proc/{descendant}")).exists(),
+        process_is_gone(&descendant),
         "background descendant survived successful leader exit"
     );
     let events = fs::read_to_string(fixture.root.join("log/executor.jsonl")).expect("events");
@@ -388,7 +387,7 @@ fn autonomous_executor_bridge_closed_stdio_descendant_blocks_terminal_success() 
         .expect("closed-stdio descendant pid")
         .trim()
         .to_string();
-    assert!(!Path::new(&format!("/proc/{descendant}")).exists());
+    assert!(process_is_gone(&descendant));
     let events = fs::read_to_string(fixture.root.join("log/executor.jsonl")).expect("events");
     assert!(!events.contains("\"event\":\"child_exited\""), "{events}");
 }
@@ -452,7 +451,7 @@ fn autonomous_executor_bridge_failing_leader_cleans_background_descendant() {
         .expect("descendant pid")
         .trim()
         .to_string();
-    assert!(!Path::new(&format!("/proc/{descendant}")).exists());
+    assert!(process_is_gone(&descendant));
     let events = fs::read_to_string(fixture.root.join("log/executor.jsonl")).expect("events");
     assert!(
         events.contains("\"event\":\"child_supervision_error\""),
@@ -497,7 +496,7 @@ fn autonomous_executor_bridge_freeze_captures_descendant_forked_in_cleanup_windo
         .trim()
         .to_string();
     assert!(
-        !Path::new(&format!("/proc/{pid}")).exists(),
+        process_is_gone(&pid),
         "descendant forked during cleanup survived"
     );
 }
