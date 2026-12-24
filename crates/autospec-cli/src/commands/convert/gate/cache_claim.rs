@@ -104,10 +104,12 @@ fn lock_path(cache: &Path) -> PathBuf {
 
 impl Drop for CacheClaim {
     fn drop(&mut self) {
-        if self.lock.is_none() {
-            if let Some(private) = &self.dir {
-                let _ = std::fs::remove_dir_all(private);
-            }
+        if let Some(lock) = &self.lock {
+            // Closing is not enough: a child forked by another thread shares the
+            // lock through its copy of the descriptor until it execs.
+            let _ = lock.unlock();
+        } else if let Some(private) = &self.dir {
+            let _ = std::fs::remove_dir_all(private);
         }
     }
 }
@@ -141,11 +143,14 @@ mod tests {
             !private.exists(),
             "a private folder is deleted with its pass"
         );
+        // What a child forked at this moment holds until it execs.
+        let inherited = first.lock.as_ref().map(File::try_clone);
         drop(first);
         assert!(shared.is_dir(), "the shared cache outlives its pass");
         let third = claim_dir(Some(shared.clone()), false, private);
         assert_eq!(third.dir.as_ref(), Some(&shared));
         drop(third);
+        drop(inherited);
         let _ = std::fs::remove_dir_all(root);
     }
 
