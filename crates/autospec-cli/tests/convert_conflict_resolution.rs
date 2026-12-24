@@ -80,6 +80,9 @@ fn init_fixture_repo(repo: &Path, origin: &Path) -> (String, String) {
     // Multi-line bodies: rustfmt's `fn_single_line` is false, and the gate's
     // fmt stage is real — the fixture must be fmt-clean at the base.
     fs::write(repo.join("src/a.rs"), "pub fn a() -> u32 {\n    1\n}\n").unwrap();
+    // A test the gate can run: a green stage whose scope ran no test is held (#4105).
+    fs::create_dir_all(repo.join("tests")).unwrap();
+    fs::write(repo.join("tests/links.rs"), "#[test]\nfn the_crate_links() {\n    let _ = fixture::a::a();\n}\n").unwrap();
     run_git(repo, &["init", "-q", "-b", "main"]);
     let status = Command::new("git")
         .args(["init", "-q", "--bare", origin.to_str().unwrap()])
@@ -506,6 +509,8 @@ fn a_declaration_only_conflict_in_a_non_index_file_is_resolved_not_held() {
         "pub fn alpha() -> u32 {\n    1\n}\n",
     )
     .unwrap();
+    fs::create_dir_all(repo.join("tests")).unwrap(); // a test the gate can run (#4105)
+    fs::write(repo.join("tests/runs.rs"), "#[test]\nfn the_gate_has_a_test_to_run() {}\n").unwrap();
     run_git(&repo, &["init", "-q", "-b", "main"]);
     run_git(&repo, &["init", "-q", "--bare", origin.to_str().unwrap()]);
     run_git(&repo, &["add", "-A"]);
