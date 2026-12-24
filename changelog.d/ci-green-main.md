@@ -9,3 +9,32 @@
   the pinned Compose binary as its CLI plugin, and a Cargo test runner puts
   that client on `PATH` only for the `runtime_resources` test binaries
   (ported from #5038).
+- `rust-clippy`: `find_protocol_schema_dir` returned from inside its loop on
+  the first start path, so later start paths were never searched
+  (`clippy::never_loop`); it now keeps searching. A test assertion that could
+  not fail (`!x.is_empty() || true`) is removed (ported from #5038).
+- `autospec convert --apply` reported every patch that applied cleanly as
+  already delivered and archived it unconverted: the reverse check that
+  detects a delivered patch ran after the apply instead of before it
+  (ported from #5032).
+- `rust-validate`, checks that were red on `main`:
+  - the flake issue filed by `test-quality-workstream.sh` now passes the issue
+    linter (its third acceptance criterion was vacuous);
+  - the observatory fallback event id is unique within one process, so two
+    events in the same second are no longer deduplicated on a host without
+    `uuidgen`;
+  - `qa-deploy-runner.sh` finds Ajv's 2020 dialect when `npm install --prefix`
+    hoists `ajv` next to `ajv-cli`;
+  - `disk-hygiene.sh` decides `dh_pushed` on the lookup itself rather than on
+    a pipeline's last exit status;
+  - the brute-force sweep's dogfood allowlist drops 59 rows the sweep no
+    longer reports;
+  - tests: mid-body negated assertions that could not fail are rewritten, the
+    QA range-function test sources the AWK prelude it depends on, the QA filing
+    fixture cites evidence that exists, the watchdog GC fixture works from a
+    detached checkout and its real-`gh` tests skip instead of passing empty,
+    and the security workstream test asserts the Woodpecker step that replaced
+    the retired GitHub workflow.
+- `rust-workspace-test`: an executor-bridge test read its fixture's pid file
+  before the pid was written and failed intermittently; the fixture now
+  publishes the file by rename.
