@@ -255,18 +255,28 @@ rust_env() {
     mkdir -p "$CARGO_HOME" "$CI_TOOLS/bin"
 }
 
-# Pipeline 52 lost the whole run to seven seconds without DNS. Six retries back
-# off for about a minute; every caller checks a sha256 afterwards.
-download() {
-    curl --fail --location --silent --show-error --retry 6 --retry-all-errors "$@"
+# Fetch one file and verify its sha256. Verified files are kept on the CI host by
+# digest: an outage of one download site cost pipelines 52 and 75 the whole run,
+# the second after two minutes of retries. A kept file is verified on every use.
+fetch() {
+    local url="$1" sha="$2" dest="$3" cache="$AUTOSPEC_CI_HOME_ROOT/downloads" part
+    if printf '%s  %s\n' "$sha" "$cache/$sha" | sha256sum --check --status 2> /dev/null; then
+        cp "$cache/$sha" "$dest"
+        echo "$dest: from $cache"
+        return 0
+    fi
+    curl --fail --location --silent --show-error --retry 6 --retry-all-errors "$url" --output "$dest"
+    printf '%s  %s\n' "$sha" "$dest" | sha256sum --check || return 1
+    [ -w "$AUTOSPEC_CI_HOME_ROOT" ] && mkdir -p "$cache" && part="$(mktemp "$cache/part.XXXXXX")" || return 0
+    # Renamed into place, so a concurrent pipeline never reads half a file.
+    { cp "$dest" "$part" && mv -f "$part" "$cache/$sha"; } || rm -f "$part"
 }
 
-# Fetch one archive, verify its sha256, and unpack the named members.
+# Fetch one archive and unpack the named members.
 fetch_verified() {
     local url="$1" sha="$2" archive="$3"
     shift 3
-    download "$url" --output "$archive"
-    printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
+    fetch "$url" "$sha" "$archive"
     tar -xzf "$archive" -C "$CI_TOOLS/bin" "$@"
 }
 
@@ -304,51 +314,45 @@ gate_rust_tools() {
         "$TRIVY_SHA256" "$tmp/trivy.tar.gz" trivy
 
     echo "-- gh ${GH_VERSION}"
-    download \
+    fetch \
         "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
-        --output "$tmp/gh.tar.gz"
-    printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum --check
+        "$GH_SHA256" "$tmp/gh.tar.gz"
     tar -xzf "$tmp/gh.tar.gz" -C "$tmp" "gh_${GH_VERSION}_linux_amd64/bin/gh"
     mv -f "$tmp/gh_${GH_VERSION}_linux_amd64/bin/gh" "$CI_TOOLS/bin/gh"
 
     echo "-- ripgrep ${RIPGREP_VERSION}"
-    download \
+    fetch \
         "https://github.com/BurntSushi/ripgrep/releases/download/${RIPGREP_VERSION}/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
-        --output "$tmp/rg.tar.gz"
-    printf '%s  %s\n' "$RIPGREP_SHA256" "$tmp/rg.tar.gz" | sha256sum --check
+        "$RIPGREP_SHA256" "$tmp/rg.tar.gz"
     tar -xzf "$tmp/rg.tar.gz" -C "$tmp" "ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg"
     mv -f "$tmp/ripgrep-${RIPGREP_VERSION}-x86_64-unknown-linux-musl/rg" "$CI_TOOLS/bin/rg"
 
     echo "-- yq ${YQ_VERSION}"
-    download \
+    fetch \
         "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64.tar.gz" \
-        --output "$tmp/yq.tar.gz"
-    printf '%s  %s\n' "$YQ_SHA256" "$tmp/yq.tar.gz" | sha256sum --check
+        "$YQ_SHA256" "$tmp/yq.tar.gz"
     tar -xzf "$tmp/yq.tar.gz" -C "$tmp" ./yq_linux_amd64
     mv -f "$tmp/yq_linux_amd64" "$CI_TOOLS/bin/yq"
 
     echo "-- Semgrep 1.173.0 (pinned wheel)"
-    download \
+    fetch \
         "https://files.pythonhosted.org/packages/$SEMGREP_PYPI_PATH/$SEMGREP_WHEEL" \
-        --output "$tmp/$SEMGREP_WHEEL"
-    printf '%s  %s\n' "$SEMGREP_SHA256" "$tmp/$SEMGREP_WHEEL" | sha256sum --check
+        "$SEMGREP_SHA256" "$tmp/$SEMGREP_WHEEL"
     python3 -m venv "$CI_TOOLS/semgrep-venv"
     "$CI_TOOLS/semgrep-venv/bin/pip" install --disable-pip-version-check --quiet "$tmp/$SEMGREP_WHEEL"
     ln -sfn "$CI_TOOLS/semgrep-venv/bin/semgrep" "$CI_TOOLS/bin/semgrep"
     "$CI_TOOLS/bin/semgrep" --version
 
     echo "-- Docker CLI (client only)"
-    download \
+    fetch \
         "https://download.docker.com/linux/debian/dists/trixie/pool/stable/amd64/docker-ce-cli_${DOCKER_CLI_VERSION}_amd64.deb" \
-        --output "$tmp/docker-cli.deb"
-    printf '%s  %s\n' "$DOCKER_CLI_SHA256" "$tmp/docker-cli.deb" | sha256sum --check
+        "$DOCKER_CLI_SHA256" "$tmp/docker-cli.deb"
     dpkg-deb -x "$tmp/docker-cli.deb" "$tmp/docker-cli"
     install -Dm0755 "$tmp/docker-cli/usr/bin/docker" "$AUTOSPEC_COMPOSE_TOOLS/docker"
     echo "-- docker compose CLI ${COMPOSE_VERSION} (config resolver only, no daemon)"
-    download \
+    fetch \
         "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64" \
-        --output "$tmp/docker-compose"
-    printf '%s  %s\n' "$COMPOSE_SHA256" "$tmp/docker-compose" | sha256sum --check
+        "$COMPOSE_SHA256" "$tmp/docker-compose"
     install -Dm0755 "$tmp/docker-compose" "$DOCKER_CONFIG/cli-plugins/docker-compose"
     "$AUTOSPEC_COMPOSE_TOOLS/docker" compose version
 
