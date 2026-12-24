@@ -41,7 +41,7 @@ REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
   config_dir="$BATS_TEST_TMPDIR/custom-config"
   helpers="$BATS_TEST_TMPDIR/copy-runtime-subdirs.sh"
   {
-    printf 'DRY_RUN=0\n'
+    cat "$REPO_ROOT/scripts/lib/install-helpers.sh" && printf 'DRY_RUN=0\n'
     printf 'info() { :; }\nwarn() { printf "%%s\\n" "$*" >&2; }\n'
     awk '
       /^copy_runtime_subdirs\(\)/ { capture=1 }
@@ -59,5 +59,5 @@ REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
   ' _ "$scripts_dir"
 
   [ "$status" -eq 0 ]
-  [ "$output" = $'claude\ncodex\nopencode' ]
+  [ "$output" = $'claude\ncodex\nopencode\npi' ]
 }
