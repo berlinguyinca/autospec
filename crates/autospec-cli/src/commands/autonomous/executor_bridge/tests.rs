@@ -84,6 +84,7 @@ mod runtime_fixture;
 mod rust_commit;
 mod scanner_command;
 mod scope_root;
+pub(super) mod scratch_guard;
 #[cfg(target_os = "linux")]
 mod sidecar_launch;
 #[cfg(target_os = "linux")]

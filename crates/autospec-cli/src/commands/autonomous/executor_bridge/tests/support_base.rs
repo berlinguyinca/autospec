@@ -474,9 +474,8 @@ impl GitFixture {
 
 impl Drop for GitFixture {
     fn drop(&mut self) {
-        for scope_root in &self.executor_scope_roots {
-            let _ = fs::remove_dir_all(scope_root);
-        }
+        // Before the repository goes: it is what knows its worktrees (#4148).
+        super::scratch_guard::remove_executor_scopes(&self.repo, &self.executor_scope_roots);
         let _ = fs::remove_dir_all(&self.root);
     }
 }
