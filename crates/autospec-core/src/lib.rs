@@ -118,6 +118,7 @@ pub mod managed_project;
 pub mod measurement_assertion;
 pub mod memo_key;
 pub mod merge_gate;
+pub mod module_reachability;
 pub mod name_scope;
 pub mod negative_evidence;
 pub mod not_reproducible;
