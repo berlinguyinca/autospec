@@ -79,7 +79,17 @@ const COUNTED: &[(&str, &str)] = &[("sh", "shell"), ("bats", "bats")];
 // counting it makes the ratchet refuse the Rust checker that reads it. That is
 // what happened: a patch adding a Rust structural validator plus a 5-line
 // fixture script pushed the repository 5 lines over its ceiling.
-const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "vendor", "fixtures"];
+//
+// `.test-tmp` is the gitignored scratch the bats fixtures clone this repository
+// into; a scan that runs beside them would count every shell file twice.
+const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".test-tmp",
+    "target",
+    "node_modules",
+    "vendor",
+    "fixtures",
+];
 
 /// A measurement of the repository's shell surface.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

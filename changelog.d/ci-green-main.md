@@ -38,6 +38,9 @@
 - `rust-workspace-test`: an executor-bridge test read its fixture's pid file
   before the pid was written and failed intermittently; the fixture now
   publishes the file by rename.
+- The shell ratchet scan skips the gitignored `.test-tmp/`. `rust-validate` and
+  `rust-workspace-test` share one checkout, and the disk-hygiene bats fixtures
+  clone the repository there, so the scan counted every shell file twice.
 - Woodpecker `rust-tools` installs the sha256-pinned Semgrep wheel into a
   venv, so the installer's required-scanner check and the Semgrep scanner tests
   run instead of failing on a missing binary (ported from #5032).
