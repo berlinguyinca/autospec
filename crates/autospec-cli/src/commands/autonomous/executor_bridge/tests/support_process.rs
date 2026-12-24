@@ -44,7 +44,7 @@ mod tests {
     fn an_unreaped_child_of_this_process_is_not_gone() {
         let mut child = Command::new("true").spawn().expect("child");
         while !exited(child.id()) {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(50));
         }
         assert!(!process_is_gone(child.id()));
         child.wait().expect("reap");
@@ -55,7 +55,7 @@ mod tests {
     fn a_process_another_parent_has_not_reaped_is_gone_once_it_exits() {
         // The shell becomes a sleep, which never reaps the child it inherits.
         let mut parent = Command::new("sh")
-            .args(["-c", "sleep 0.3 & echo $!; exec sleep 30"])
+            .args(["-c", "sleep 2 & echo $!; exec sleep 30"])
             .stdout(Stdio::piped())
             .spawn()
             .expect("parent");
@@ -66,7 +66,7 @@ mod tests {
         let grandchild: u32 = line.trim().parse().expect("pid");
         assert!(!process_is_gone(grandchild));
         while !exited(grandchild) {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(50));
         }
         assert!(process_is_gone(grandchild));
         parent.kill().expect("kill parent");
