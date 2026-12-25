@@ -13,15 +13,20 @@
 //! mechanism the tracker enforces, not by a convention in a title.** This
 //! module is the detection half of the fix — the pass reports the residue
 //! as its own category (never offered, never gated) so the backlog number
-//! means what a reader assumes it means, and the PR the pass opens carries
-//! the closing keyword so the residue stops accumulating.
+//! means what a reader assumes it means, and the PR the pass opens names the
+//! issue with a keyword: `Closes` when every acceptance criterion was checked,
+//! otherwise a `Refs` that says the issue stays open (#4295). `autospec queue
+//! reconcile` lists the ones that stayed open.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use autospec_core::execution::acceptance_report::{converted_pr_body, REPORT_FILE};
+
 use super::git::run_git_in;
+
 /// The candidates whose patch yields no change against the base.
 ///
 /// One shared worktree at the base for the whole pass — not one per patch —
@@ -94,24 +99,48 @@ pub(super) fn archive_patch(path: &Path) -> bool {
     fs::rename(path, &archive).is_ok()
 }
 
-/// The body of the PR the pass opens for a converted patch. The closing
-/// keyword is the mechanism the tracker enforces (#4501): a number in the
-/// title is documentation, not a link, and seventeen merged PRs left their
-/// issues open on exactly that convention.
+/// The body of the PR the pass opens for a converted patch.
+///
+/// It names the issue with a keyword the tracker reads (#4501) and closes it
+/// only when the run's report shows every acceptance criterion met (#4295): a
+/// green gate says the code is not broken, not that the issue is done.
 pub(super) fn pr_body(
+    repo: &str,
+    issue: u64,
+    patch: &Path,
+    scope: &[String],
+    resolutions: &[super::conflict::ResolutionRecord],
+) -> String {
+    let report = fs::read_to_string(patch.with_file_name(REPORT_FILE)).ok();
+    let summary = summary(issue, scope, resolutions);
+    converted_pr_body(issue, &summary, issue_body(repo, issue).as_deref(), report.as_deref())
+}
+
+fn summary(
     issue: u64,
     scope: &[String],
     resolutions: &[super::conflict::ResolutionRecord],
 ) -> String {
     format!(
-        "Converted from the agent patch for issue #{}.\n\nGate scope: {} \
+        "Converted from the agent patch for issue #{issue}.\n\nGate scope: {} \
          (derived from the patch's touched crates).\n\nSource spec: n/a \
-         (patch-to-PR conversion pass).{}\n\nCloses #{}.",
-        issue,
+         (patch-to-PR conversion pass).{}",
         scope.join(" "),
         super::conflict::pr_section(resolutions),
-        issue
     )
+}
+
+/// The issue's text, or `None` when it could not be read or is empty. The PR
+/// then says so and leaves the issue open.
+fn issue_body(repo: &str, issue: u64) -> Option<String> {
+    let output = Command::new("gh")
+        .args(["issue", "view", &issue.to_string(), "--repo", repo])
+        .args(["--json", "body", "--jq", ".body"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let body = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!body.is_empty()).then_some(body)
 }
 
 #[cfg(test)]
@@ -119,22 +148,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pr_body_carries_the_closing_keyword() {
-        let body = pr_body(3246, &["-p".to_string(), "autospec-core".to_string()], &[]);
-        assert!(
-            body.contains("Closes #3246."),
-            "the tracker closes on the body keyword, never on a title: {body}"
-        );
-        assert!(body.contains("Gate scope: -p autospec-core"), "{body}");
-    }
-
-    #[test]
-    fn the_pr_body_keeps_the_conflict_section_and_the_keyword() {
-        // Even with an auto-resolution section, the closing keyword is
-        // present — the section is review information, the keyword is the
-        // close.
-        let body = pr_body(4291, &["--workspace".to_string()], &[]);
-        assert!(body.ends_with("Closes #4291."), "{body}");
+    fn the_summary_names_the_issue_and_the_gate_scope_but_closes_nothing() {
+        let summary = summary(3246, &["-p".to_string(), "autospec-core".to_string()], &[]);
+        assert!(summary.contains("for issue #3246."), "{summary}");
+        assert!(summary.contains("Gate scope: -p autospec-core"), "{summary}");
+        assert!(!summary.contains("Closes"), "{summary}");
     }
 
     #[test]

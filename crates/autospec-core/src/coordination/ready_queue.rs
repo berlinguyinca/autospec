@@ -9,7 +9,9 @@ use crate::coordination::withdrawal::WithdrawalDecision;
 use crate::state::json::{JsonParser, JsonValue};
 
 mod labels;
+mod linked_pr;
 use labels::{permanent_labels_in_predicate, BLOCKING_LABELS, SERIAL_LABELS};
+use linked_pr::{linked_pr_with_nonterminal_checks, LinkedPr};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteIssue {
     pub number: u64,
@@ -558,6 +560,12 @@ pub fn plan_ready_queue_with_trusted_actors(
                 blocked.push(view);
                 continue;
             }
+            LinkedPr::MergedUndecided(number) => {
+                view.reason = Some("linked_pr_merged_undecided".to_string());
+                view.linked_pr = Some(number);
+                blocked.push(view);
+                continue;
+            }
             LinkedPr::None => {}
         }
 
@@ -846,78 +854,6 @@ fn worker_cap(policy: &QueuePolicy, active_count: usize) -> WorkerCap {
         remaining,
         reached: policy.max_repo_workers > 0 && active_count >= policy.max_repo_workers,
     }
-}
-
-enum LinkedPr {
-    None,
-    Open(u64),
-    Unavailable,
-}
-
-fn linked_pr_with_nonterminal_checks(evidence: &PullRequestEvidence, issue: u64) -> LinkedPr {
-    let PullRequestEvidence::Available(pull_requests) = evidence else {
-        return LinkedPr::Unavailable;
-    };
-    let mut matching = pull_requests
-        .iter()
-        .filter(|pull_request| {
-            pull_request.open
-                && references_issue(&pull_request.body, issue)
-                && (pull_request.checks.is_empty()
-                    || pull_request.checks.iter().any(|check| {
-                        !check.status.eq_ignore_ascii_case("COMPLETED")
-                            || check.conclusion.is_none()
-                    }))
-        })
-        .map(|pull_request| pull_request.number)
-        .collect::<Vec<_>>();
-    matching.sort_unstable();
-    matching
-        .into_iter()
-        .next()
-        .map_or(LinkedPr::None, LinkedPr::Open)
-}
-
-fn references_issue(body: &str, issue: u64) -> bool {
-    let lower = body.to_ascii_lowercase();
-    let issue = issue.to_string();
-    [
-        "close", "closed", "closes", "fix", "fixed", "fixes", "resolve", "resolved", "resolves",
-    ]
-    .iter()
-    .any(|verb| contains_issue_reference(&lower, verb, &issue))
-}
-
-fn contains_issue_reference(text: &str, verb: &str, issue: &str) -> bool {
-    let mut start = 0;
-    while let Some(offset) = text[start..].find(verb) {
-        let index = start + offset;
-        let before = text[..index].chars().next_back();
-        let mut reference_start = index + verb.len();
-        while text
-            .as_bytes()
-            .get(reference_start)
-            .is_some_and(u8::is_ascii_whitespace)
-        {
-            reference_start += 1;
-        }
-        let has_whitespace = reference_start > index + verb.len();
-        let issue_start = reference_start + 1;
-        let has_issue = text.as_bytes().get(reference_start) == Some(&b'#')
-            && text[issue_start..].starts_with(issue);
-        let after = has_issue
-            .then_some(issue_start + issue.len())
-            .and_then(|end| text[end..].chars().next());
-        if has_whitespace
-            && has_issue
-            && before.is_none_or(|character| !character.is_ascii_alphanumeric())
-            && after.is_none_or(|character| !character.is_ascii_digit())
-        {
-            return true;
-        }
-        start = index + verb.len();
-    }
-    false
 }
 
 fn evaluate_dependencies(

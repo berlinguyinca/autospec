@@ -1640,7 +1640,7 @@ fn open_pr(
     // An auto-resolution a human cannot see is an auto-resolution a human
     // cannot review: the body names every conflict the pass resolved itself
     // (issue #4560, guardrail 2).
-    let body = delivered::pr_body(patch.issue, scope, resolutions);
+    let body = delivered::pr_body(repo, patch.issue, &patch.path, scope, resolutions);
     let pr_title = format!("auto-implement: issue #{}", patch.issue);
     let opened = Command::new("gh")
         .args([
