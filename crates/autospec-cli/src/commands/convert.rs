@@ -1204,9 +1204,11 @@ mod conflict;
 mod delivered;
 mod gate;
 mod invalidated;
+mod test_failures;
 #[cfg(test)]
 mod zero_tests_gate;
 
+use test_failures::failing_tests_note;
 use gate::{
     announce_placement, classify_stage_failure, gate_placement, report_base_broken, run_cargo,
     stage_name, was_never_placed, GateResult,
@@ -1583,7 +1585,10 @@ fn run_gate(
                     ),
                 };
             }
-            return classify_stage_failure(worktree, &stage, text);
+            // A failure that does not hold up when the test runs alone is not one.
+            if let Some(verdict) = test_failures::judge(worktree, &stage, text.clone()) {
+                return verdict;
+            }
         }
 
         // Green stages are not yet a pass: a scope that ran no test measured
@@ -1594,30 +1599,6 @@ fn run_gate(
         }
     }
     GateResult::Pass
-}
-
-/// The failing-test set from the authoritative `failures:` block (behavior
-/// 2), cross-checked against each suite's declared count. A shortfall — the
-/// run declares failures the block cannot name — is a loud HELD reason, never
-/// a short, silently-tolerated set.
-fn failing_tests_note(output: &str) -> String {
-    let report = attribute(output);
-    if !report.harness_ran {
-        return "no test result line; the gate failed before any suite ran".to_string();
-    }
-    let findings = report.findings();
-    let names = report.names();
-    let base = format!(
-        "gate failed: {} failing test(s) attributed from {} declared",
-        names.len(),
-        report.declared
-    );
-    if findings.is_empty() {
-        format!("{base}: {}", names.join(", "))
-    } else {
-        let details = findings.join("; ");
-        format!("{base} — {details}")
-    }
 }
 
 fn open_pr(

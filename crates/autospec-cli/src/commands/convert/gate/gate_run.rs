@@ -188,7 +188,7 @@ pub(super) fn format_gate_secs(secs: u64) -> String {
 }
 
 /// The bound a marker line names, for the attribution step.
-pub(super) fn timeout_secs_from(text: &str) -> Option<u64> {
+pub(in crate::commands::convert) fn timeout_secs_from(text: &str) -> Option<u64> {
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(TIMEOUT_MARKER) {
             let rest = rest.trim();
