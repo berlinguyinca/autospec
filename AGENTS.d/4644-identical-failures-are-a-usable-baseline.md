@@ -40,6 +40,11 @@ through the real `--apply` pass.
    shape: `--apply` on a workspace with a consistently-failing crate names
    the patch `skipped: base unverifiable`, never `HELD`, never `converted`.
 
+4. **Failing tests are compared by name.** A test that fails after the patch
+   and not at the base holds the patch, on a red base too, once it has also
+   failed three times out of three on its own (`convert/test_failures.rs`,
+   #3727). One that passes on its own holds nothing, unless the patch added it.
+
 ## The general rule
 
 When a measurement is impossible for a reason that is the same before and
