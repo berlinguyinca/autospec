@@ -5492,7 +5492,7 @@ fn detected_full_suite(worktree: &Path) -> Result<Vec<DirectCommand>, String> {
         commands.extend(
             [
                 "cargo fmt --check",
-                "cargo clippy --all-targets -- -D warnings",
+                &autospec_core::ci_clippy::clippy_command(worktree, "cargo clippy --all-targets"),
                 "cargo test --all-targets --no-fail-fast",
                 "cargo build --all-targets",
             ]

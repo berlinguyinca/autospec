@@ -241,6 +241,18 @@ Usage: bash lint-implementation.sh <pr-number> [--repo <owner/repo>]
 
 Exit: 0 = pass, non-zero = at least one rule triggered.
 
+### `autospec lint ci-clippy`
+
+Prints the clippy command whose lint level matches the repository's CI. The final quality
+gate runs it, so the gate refuses only what CI refuses.
+
+```
+Usage: autospec lint ci-clippy [--repo-root <DIR>]
+```
+
+It reads the GitHub, Woodpecker, GitLab, CircleCI and Azure definitions, and the scripts and
+Makefile they run. When no clippy run can be read there, warnings are denied.
+
 ### `autospec lint implementation-contract`
 
 Runs the core `OUT_OF_SCOPE` and `MISSING_TEST` contract for non-Rust callers.
