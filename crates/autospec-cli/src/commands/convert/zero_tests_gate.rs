@@ -13,8 +13,10 @@ use autospec_core::gate_registry::GateSet;
 
 use super::{run_gate, GateResult};
 
-/// A one-crate workspace whose `lib.rs` is `source`; removed on drop.
-struct Fixture(PathBuf);
+/// A one-crate workspace whose `lib.rs` is `source`; removed on drop. The gate builds
+/// in a shared cache where cargo tells crates apart by name, so each has its own:
+/// tests that run at the same time would otherwise get each other's binary.
+struct Fixture(PathBuf, String);
 
 impl Fixture {
     fn new(name: &str, source: &str) -> Fixture {
@@ -23,11 +25,11 @@ impl Fixture {
         fs::create_dir_all(dir.join("src")).expect("fixture dir");
         fs::write(
             dir.join("Cargo.toml"),
-            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+            format!("[package]\nname = \"fixture-{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"),
         )
         .expect("manifest");
         fs::write(dir.join("src/lib.rs"), source).expect("source");
-        Fixture(dir)
+        Fixture(dir, format!("fixture-{name}"))
     }
 
     /// The verdict of a gate that is the test stage alone, at the crate's scope.
@@ -37,7 +39,7 @@ impl Fixture {
             toolchain: None,
             stages: vec![vec!["test".to_string(), "--no-fail-fast".to_string(), "@scope".to_string()]],
         };
-        let scope = vec!["-p".to_string(), "fixture".to_string()];
+        let scope = vec!["-p".to_string(), self.1.clone()];
         run_gate(4105, &self.0, &scope, 0, None, &gate)
     }
 }
@@ -54,7 +56,7 @@ fn a_green_test_stage_that_ran_no_test_is_held() {
     match fixture.gate() {
         GateResult::Contradiction(reason) => {
             assert!(reason.contains("0 of 0 is not a pass"), "{reason}");
-            assert!(reason.contains("gate scope: -p fixture"), "{reason}");
+            assert!(reason.contains("gate scope: -p fixture-none"), "{reason}");
         }
         GateResult::Pass => panic!("a scope that ran no test must not pass the gate"),
         _ => panic!("the stage exits 0: this is a hold on missing evidence, not a stage failure"),
