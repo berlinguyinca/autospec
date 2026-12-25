@@ -355,7 +355,7 @@ pub(super) fn rename_windows_file_handle(
             file.as_raw_handle(),
             &mut status_block,
             buffer.as_mut_ptr().cast(),
-            buffer.len() as u32,
+            windows_file_rename_info_size(&destination) as u32,
             10,
         )
     };
@@ -397,11 +397,19 @@ pub(super) struct WindowsFileRenameInfo {
     pub(super) file_name: [u16; 1],
 }
 
+/// The header, the UTF-16 name and its NUL, in bytes.
+#[cfg(any(test, windows))]
+pub(super) fn windows_file_rename_info_size(destination: &[u16]) -> usize {
+    std::mem::size_of::<WindowsFileRenameInfo>()
+        + destination.len() * std::mem::size_of::<u16>()
+        + std::mem::size_of::<u16>()
+}
+
 #[cfg(any(test, windows))]
 pub(super) fn build_windows_file_rename_info_buffer(
     root_directory: *mut std::ffi::c_void,
     destination: &[u16],
-) -> std::io::Result<Vec<u8>> {
+) -> std::io::Result<Vec<u64>> {
     let name_bytes = destination
         .len()
         .checked_mul(std::mem::size_of::<u16>())
@@ -412,17 +420,19 @@ pub(super) fn build_windows_file_rename_info_buffer(
                 "heartbeat destination is too long",
             )
         })?;
-    let header_size = std::mem::size_of::<WindowsFileRenameInfo>();
-    let mut buffer = vec![0_u8; header_size + name_bytes as usize + std::mem::size_of::<u16>()];
+    let size = windows_file_rename_info_size(destination);
+    // Words, not bytes: the header holds a pointer and must be aligned for one.
+    let mut buffer = vec![0_u64; size.div_ceil(std::mem::size_of::<u64>())];
     let info = buffer.as_mut_ptr().cast::<WindowsFileRenameInfo>();
-    // SAFETY: buffer is sized for the fixed header plus the complete UTF-16 name.
+    // SAFETY: buffer is aligned for the header and sized for it plus the complete
+    // UTF-16 name; raw field pointers keep the name's writes inside that allocation.
     unsafe {
-        (*info).flags = 0;
-        (*info).root_directory = root_directory;
-        (*info).file_name_length = name_bytes;
+        (&raw mut (*info).flags).write(0);
+        (&raw mut (*info).root_directory).write(root_directory);
+        (&raw mut (*info).file_name_length).write(name_bytes);
         std::ptr::copy_nonoverlapping(
             destination.as_ptr(),
-            (*info).file_name.as_mut_ptr(),
+            (&raw mut (*info).file_name).cast::<u16>(),
             destination.len(),
         );
     }

@@ -44,6 +44,7 @@ use super::{
 };
 use super::language;
 use super::progress;
+mod attempt_claim;
 use super::sizing;
 use crate::commands::CommandFailure;
 
@@ -162,6 +163,14 @@ pub(super) fn run_apply(plan: &ConvertPlan) -> Result<(), CommandFailure> {
         let patch = match plan.examined.iter().find(|p| p.issue == c.issue) {
             Some(p) => p,
             None => continue,
+        };
+        let _attempt = match attempt_claim::claim(&repo, &plan.opts.branch_prefix, patch.issue) {
+            Ok(claim) => claim,
+            Err(reason) => {
+                counters.skipped += 1;
+                progress::report_line(&format!("  SKIP  #{} ({reason})", patch.issue));
+                continue;
+            }
         };
         let item_started = std::time::Instant::now();
         // The issue is on the record before the first remote write: a run

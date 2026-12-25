@@ -235,29 +235,11 @@ _explore_remove_child_pid() {
     EXPLORE_CHILD_PIDS="$out"
 }
 
-_explore_kill_tree() {
-    local pid="$1" pgid
-    pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
-    # Group-kill ONLY when this pid is its own process-group leader (pgid == pid),
-    # i.e. setsid gave the handoff a dedicated group we own. When setsid is absent
-    # (e.g. macOS) the handoff shares the CALLER's group; a `kill -TERM -$pgid`
-    # there would take down autospec-explore itself, the test runner, or the
-    # operator's shell. In that case fall back to killing the pid + its
-    # descendants individually (post-order walk in the shared helper, #2751).
-    if [ -n "$pgid" ] && [ "$pgid" = "$pid" ]; then
-        autospec_kill_tree "$pid" separate-recursive
-    else
-        # The shared helper's public policies refuse same-group targets, which is
-        # right for group-directed kills; descend individually instead.
-        _autospec_pt_descend "$pid" 20
-    fi
-}
-
 _explore_cleanup_children() {
     local pid
     for pid in $EXPLORE_CHILD_PIDS; do
         if kill -0 "$pid" 2>/dev/null; then
-            _explore_kill_tree "$pid"
+            autospec_kill_child_tree "$pid"
         fi
     done
 }
@@ -304,7 +286,7 @@ _explore_run_handoff() {
         sleep "$HANDOFF_TIMEOUT_SEC"
         if kill -0 "$pid" 2>/dev/null; then
             printf 'timeout after %ss\n' "$HANDOFF_TIMEOUT_SEC" > "$timeout_file"
-            _explore_kill_tree "$pid"
+            autospec_kill_child_tree "$pid"
         fi
     ) >/dev/null 2>&1 &
     watchdog=$!
