@@ -1512,7 +1512,8 @@ do not fall back to an inline label-swap path.
 >    #   1. If AUTOSPEC_FINAL_QUALITY_COMMAND is set it OVERRIDES discovery: that
 >    #      command is the only one run, and no marker is inspected.
 >    #   2. Otherwise `discover-quality-commands.sh` emits one `marker<TAB>command`
->    #      line per present marker - Cargo.toml -> `cargo clippy --workspace --all-targets -- -D warnings`,
+>    #      line per present marker - Cargo.toml -> `cargo clippy --workspace --all-targets -- -D warnings`
+>    #      with the lint level of the repository's own CI, so without `-D warnings` where CI accepts warnings,
 >    #      `*.sh` -> shellcheck, package.json -> `npm run lint`, pyproject.toml ->
 >    #      `ruff check`, go.mod -> `go vet ./... && golangci-lint run`.
 >    #   3. A marker present whose linter is NOT installed is never a silent pass:
@@ -1555,7 +1556,8 @@ do not fall back to an inline label-swap path.
 >        gh issue comment <ISSUE> --body "FINAL_QUALITY_GATE_FAILED command=cargo-metadata crate=unknown file=Cargo.toml line=1 rule=${_metadata_err:-metadata-failed}"
 >        exit 1
 >      fi
->      if ! cargo clippy --workspace --all-targets -- -D warnings >/tmp/autospec-final-quality-clippy.log 2>&1; then
+>      _clippy=$(awk -F '\t' '$1 == "Cargo.toml" { print $2 }' /tmp/autospec-quality-commands.txt)
+>      if ! sh -lc "${_clippy:-cargo clippy --workspace --all-targets -- -D warnings}" >/tmp/autospec-final-quality-clippy.log 2>&1; then
 >        # Preserve raw clippy output and summarize the first diagnostic in a stable schema for reviewers.
 >        _crate=$(jq -r '.packages[0].name // "unknown"' /tmp/autospec-cargo-metadata.json 2>/dev/null || printf 'unknown')
 >        _location=$(grep -m1 -E '^[[:space:]]*-->' /tmp/autospec-final-quality-clippy.log | sed -E 's/^[[:space:]]*-->[[:space:]]*//' || true)

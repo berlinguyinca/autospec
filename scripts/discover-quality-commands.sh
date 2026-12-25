@@ -2,18 +2,12 @@
 # scripts/discover-quality-commands.sh — discover the pre-merge quality command
 # for every language actually present in a repository.
 #
-# The Phase 4 final quality gate used to hard-code Rust, so a polyglot repo had
-# its shell, JavaScript, Python and Go code merged unlinted. This script is the
-# single table of language marker -> quality command; the gate loops over its
-# output instead of branching on Cargo.toml alone.
-#
-# Default mode prints one `marker<TAB>command` line per present marker, in a
-# stable table order.
+# This is the single table of language marker -> quality command. Default mode
+# prints one `marker<TAB>command` line per present marker, in table order.
 #
 # `--missing-tools` prints one `marker<TAB>command<TAB>language<TAB>tool` line
-# for every required executable of a discovered command that is not on PATH.
-# A marker present with its linter absent is never a silent pass: the gate
-# fails closed with `rule=<language>-unavailable`.
+# for every required executable of a discovered command that is not on PATH;
+# the gate then fails closed with `rule=<language>-unavailable`.
 #
 # `AUTOSPEC_FINAL_QUALITY_COMMAND` overrides discovery entirely — the single row
 # `override<TAB><command>` is emitted and no marker is inspected. Its tools are
@@ -35,13 +29,19 @@ die() {
     exit 2
 }
 
-# The one and only language table. Columns are marker, language, the executables
-# the command needs on PATH, and the command itself. printf reuses the format
-# string per group of four arguments, so a new language is one row, not a block.
+# The lint level of the repository's own CI (#3753). An autospec that is absent
+# or too old to answer leaves warnings denied.
+clippy_command() {
+    PATH="$PATH:${HOME:-}/.autospec/bin" "${AUTOSPEC_BIN:-autospec}" lint ci-clippy 2>/dev/null \
+        || printf 'cargo clippy --workspace --all-targets -- -D warnings\n'
+}
+
+# The one and only language table: marker, language, the executables the command
+# needs on PATH, and the command. A new language is one row, not a block.
 quality_command_table() {
     printf '%s\t%s\t%s\t%s\n' \
         'Cargo.toml' 'rust' 'cargo' \
-        'cargo clippy --workspace --all-targets -- -D warnings' \
+        "$(clippy_command)" \
         '*.sh' 'shell' 'shellcheck' \
         'find . -name "*.sh" -not -path "./.git/*" -not -path "./node_modules/*" -not -path "*/tests/fixtures/*" -print0 | xargs -0 shellcheck -S error' \
         'package.json' 'javascript' 'npm' \

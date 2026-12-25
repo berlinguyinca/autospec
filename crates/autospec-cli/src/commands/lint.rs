@@ -22,6 +22,7 @@ use yaml_edit::Document;
 
 use super::CommandFailure;
 
+mod ci_clippy;
 mod implementation_contract;
 mod reachability;
 
@@ -40,6 +41,7 @@ pub fn run(args: &[String]) -> Result<(), CommandFailure> {
             implementation_contract::run(rest)
         }
         [command, rest @ ..] if command == "spec" => run_spec(rest),
+        [command, rest @ ..] if command == "ci-clippy" => ci_clippy::run(rest),
         [command, rest @ ..] => reachability::run_or_unknown(command, rest),
     }
 }
@@ -359,17 +361,6 @@ fn implementation_failure(message: String) -> CommandFailure {
 fn implementation_diagnostic(message: &str, exit_code: i32) -> CommandFailure {
     CommandFailure::status(
         format!("autospec lint implementation: {message}"),
-        exit_code,
-    )
-}
-
-fn implementation_contract_failure(message: String) -> CommandFailure {
-    implementation_contract_diagnostic(&message, 1)
-}
-
-fn implementation_contract_diagnostic(message: &str, exit_code: i32) -> CommandFailure {
-    CommandFailure::status(
-        format!("autospec lint implementation-contract: {message}"),
         exit_code,
     )
 }
@@ -1249,7 +1240,7 @@ fn escape_json(value: &str) -> String {
 
 fn print_help() {
     println!(
-        "autospec lint\n\nUSAGE:\n    autospec lint <COMMAND>\n\nCOMMANDS:\n    issue                    Lint an issue body\n    implementation           Lint an implementation diff\n    implementation-contract  Lint issue-defined scope and regression evidence\n    spec                     Review a spec document for convention-only safety properties\n    reachability             Report public modules nothing calls (reachability: none)"
+        "autospec lint\n\nUSAGE:\n    autospec lint <COMMAND>\n\nCOMMANDS:\n    issue                    Lint an issue body\n    implementation           Lint an implementation diff\n    implementation-contract  Lint issue-defined scope and regression evidence\n    spec                     Review a spec document for convention-only safety properties\n    reachability             Report public modules nothing calls (reachability: none)\n    ci-clippy                Print the clippy command that matches the repository's CI"
     );
 }
 

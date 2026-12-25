@@ -15,10 +15,7 @@ use autospec_core::lint::{
     ImplementationLintRule, ImplementationLintSeverity,
 };
 
-use super::{
-    implementation_contract_diagnostic, implementation_contract_failure,
-    print_implementation_findings, CommandFailure,
-};
+use super::{print_implementation_findings, CommandFailure};
 
 const SCOPE_NOT_CHECKED: &str = "INFO:OUT_OF_SCOPE:-:-: not checked: the issue has neither ## Implementation outline nor ## Files touched";
 
@@ -133,6 +130,17 @@ fn print_implementation_contract_help() {
     println!(
         "autospec lint implementation-contract\n\nUSAGE:\n    autospec lint implementation-contract --issue-body-file <PATH> --diff-file <PATH>\n\nINPUTS:\n    --issue-body-file <PATH>  Read issue policy from a literal body file\n    --diff-file <PATH>        Read an offline unified-diff file\n\nOPTIONS:\n    -h, --help                Print help\n\nEXIT STATUS:\n    0                         No blocking findings\n    1                         Input failure or one blocking finding\n    2                         Option/usage error or two blocking findings\n    3..64                     Blocking-finding count, capped at 64\n    200                       Scope explosion"
     );
+}
+
+fn implementation_contract_failure(message: String) -> CommandFailure {
+    implementation_contract_diagnostic(&message, 1)
+}
+
+fn implementation_contract_diagnostic(message: &str, exit_code: i32) -> CommandFailure {
+    CommandFailure::status(
+        format!("autospec lint implementation-contract: {message}"),
+        exit_code,
+    )
 }
 
 #[cfg(test)]
