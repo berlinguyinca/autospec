@@ -107,6 +107,7 @@ const _: () = {
 };
 
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn CreateProcessW(
         application_name: *const u16,

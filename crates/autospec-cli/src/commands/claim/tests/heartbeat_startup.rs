@@ -2,6 +2,8 @@
 //
 // Split out of tests.rs; see the note in that file.
 
+#[cfg(not(target_os = "linux"))]
+use super::heartbeat_dir::HeartbeatDir;
 #[cfg(target_os = "linux")]
 use super::support::inject_heartbeat_boundary;
 use super::support::{lock_heartbeat_env, startup_heartbeat_fixture};
@@ -27,11 +29,10 @@ fn startup_heartbeat_process_identity_is_stable_for_the_current_process() {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn portable_publication_is_idempotent_but_rejects_another_generation() {
-    let _guard = lock_heartbeat_env();
+    let guard = lock_heartbeat_env();
     let (sandbox, _) = startup_heartbeat_fixture("portable-publication");
     let heartbeat_root = sandbox.join("heartbeats");
-    let previous = std::env::var_os("AUTOSPEC_HEARTBEAT_DIR");
-    unsafe { std::env::set_var("AUTOSPEC_HEARTBEAT_DIR", &heartbeat_root) };
+    let heartbeat_dir = HeartbeatDir::set(&guard, &heartbeat_root);
     let publish = |claim_id| {
         claim::write_startup_heartbeat(
             "owner/repo",
@@ -48,10 +49,7 @@ fn portable_publication_is_idempotent_but_rejects_another_generation() {
     let error = publish("claim-b").expect_err("generation conflict");
     assert_eq!(error.message, "heartbeat publication target conflicts");
 
-    match previous {
-        Some(value) => unsafe { std::env::set_var("AUTOSPEC_HEARTBEAT_DIR", value) },
-        None => unsafe { std::env::remove_var("AUTOSPEC_HEARTBEAT_DIR") },
-    }
+    drop(heartbeat_dir);
     std::fs::remove_dir_all(sandbox).expect("remove heartbeat fixture");
 }
 

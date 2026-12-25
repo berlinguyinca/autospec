@@ -313,6 +313,7 @@ fn autonomous_executor_bridge_attempt_lease_releases_despite_an_inherited_descri
     let holder = unsafe { nix::libc::fork() };
     assert!(holder >= 0, "fork a descriptor holder");
     if holder == 0 {
+        // SAFETY: both calls are async-signal-safe, and _exit never returns to the harness.
         unsafe {
             nix::libc::sleep(30);
             nix::libc::_exit(0);
@@ -322,6 +323,7 @@ fn autonomous_executor_bridge_attempt_lease_releases_despite_an_inherited_descri
     drop(lease);
     let reacquired = bridge::acquire_evidence_attempt_lease(&lane_root);
 
+    // SAFETY: holder is our own unreaped child, so its pid is not reused; status is writable.
     unsafe {
         nix::libc::kill(holder, nix::libc::SIGKILL);
         let mut status = 0;

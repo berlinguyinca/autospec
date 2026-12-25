@@ -63,14 +63,17 @@ impl WindowsJobChild {
         }
 
         let stdin = duplicate_inheritable(spec.stdin.as_ref().map_or_else(
+            // SAFETY: a constant id; duplicate_inheritable rejects a null or invalid result.
             || unsafe { GetStdHandle(STD_INPUT_HANDLE) },
             AsRawHandle::as_raw_handle,
         ))?;
         let stdout = duplicate_inheritable(spec.stdout.as_ref().map_or_else(
+            // SAFETY: a constant id; duplicate_inheritable rejects a null or invalid result.
             || unsafe { GetStdHandle(STD_OUTPUT_HANDLE) },
             AsRawHandle::as_raw_handle,
         ))?;
         let stderr = duplicate_inheritable(spec.stderr.as_ref().map_or_else(
+            // SAFETY: a constant id; duplicate_inheritable rejects a null or invalid result.
             || unsafe { GetStdHandle(STD_ERROR_HANDLE) },
             AsRawHandle::as_raw_handle,
         ))?;
@@ -149,6 +152,7 @@ impl WindowsJobChild {
                     "terminate suspended child failed: {}",
                     std::io::Error::last_os_error()
                 )
+            // SAFETY: the process handle stays live and owned until this function returns.
             } else if unsafe { WaitForSingleObject(process.raw(), INFINITE) } != WAIT_OBJECT_0 {
                 format!(
                     "wait for terminated suspended child failed: {}",

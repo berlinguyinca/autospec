@@ -5821,7 +5821,7 @@ fn read_open_heartbeat_directory(directory: &fs::File) -> Result<fs::ReadDir, Co
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
 
-    let mut path = [0_i8; nix::libc::MAXPATHLEN as usize];
+    let mut path = [0_u8; nix::libc::MAXPATHLEN as usize];
     // SAFETY: F_GETPATH writes a NUL-terminated path into the live MAXPATHLEN buffer.
     if unsafe {
         nix::libc::fcntl(
@@ -5836,7 +5836,7 @@ fn read_open_heartbeat_directory(directory: &fs::File) -> Result<fs::ReadDir, Co
             std::io::Error::last_os_error()
         )));
     }
-    let path = unsafe { CStr::from_ptr(path.as_ptr()) };
+    let path = CStr::from_bytes_until_nul(&path).expect("F_GETPATH NUL-terminates its path");
     fs::read_dir(Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())))
         .map_err(|error| CommandFailure::diagnostic(format!("retained scan: {error}")))
 }

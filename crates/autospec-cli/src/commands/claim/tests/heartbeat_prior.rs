@@ -2,6 +2,8 @@
 //
 // Split out of tests.rs; see the note in that file.
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use super::heartbeat_dir::HeartbeatDir;
 use super::support::lock_heartbeat_env;
 use super::support::{expected_startup_heartbeat, startup_heartbeat_fixture};
 use crate::commands::claim;
@@ -13,11 +15,10 @@ use std::path::Path;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn released_predecessor_retires_only_its_exact_heartbeat_without_signalling() {
-    let _guard = lock_heartbeat_env();
+    let guard = lock_heartbeat_env();
     let (sandbox, _) = startup_heartbeat_fixture("portable-released-predecessor");
     let heartbeat_root = sandbox.join("heartbeats");
-    let previous = std::env::var_os("AUTOSPEC_HEARTBEAT_DIR");
-    unsafe { std::env::set_var("AUTOSPEC_HEARTBEAT_DIR", &heartbeat_root) };
+    let heartbeat_dir = HeartbeatDir::set(&guard, &heartbeat_root);
 
     claim::write_startup_heartbeat(
         "owner/repo",
@@ -61,10 +62,7 @@ fn released_predecessor_retires_only_its_exact_heartbeat_without_signalling() {
         .expect("exact retirement");
     assert!(!issue_path.exists());
 
-    match previous {
-        Some(value) => unsafe { std::env::set_var("AUTOSPEC_HEARTBEAT_DIR", value) },
-        None => unsafe { std::env::remove_var("AUTOSPEC_HEARTBEAT_DIR") },
-    }
+    drop(heartbeat_dir);
     std::fs::remove_dir_all(sandbox).expect("remove heartbeat fixture");
 }
 

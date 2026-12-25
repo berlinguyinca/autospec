@@ -326,6 +326,7 @@ pub(super) fn atomic_rename_exclusive(
 ) -> Result<(), CommandFailure> {
     use std::ffi::CString;
     use std::os::fd::AsRawFd;
+    // SAFETY: the signature matches renameatx_np(2) in <stdio.h>.
     unsafe extern "C" {
         fn renameatx_np(
             source_fd: nix::libc::c_int,

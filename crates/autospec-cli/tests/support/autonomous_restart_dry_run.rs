@@ -116,18 +116,14 @@ fn native_process_identity(pid: u32) -> Option<NativeProcessIdentity> {
 
 #[cfg(target_os = "macos")]
 fn native_process_identity(pid: u32) -> Option<NativeProcessIdentity> {
+    let pid = i32::try_from(pid).ok()?;
+    let size = i32::try_from(std::mem::size_of::<nix::libc::proc_bsdinfo>()).ok()?;
+    let flavor = nix::libc::PROC_PIDTBSDINFO;
+    // SAFETY: proc_bsdinfo is a C struct of integers, for which all zeroes is a valid value.
     let mut process = unsafe { std::mem::zeroed::<nix::libc::proc_bsdinfo>() };
-    let process_size = std::mem::size_of::<nix::libc::proc_bsdinfo>();
-    if unsafe {
-        nix::libc::proc_pidinfo(
-            i32::try_from(pid).ok()?,
-            nix::libc::PROC_PIDTBSDINFO,
-            0,
-            &mut process as *mut _ as *mut _,
-            i32::try_from(process_size).ok()?,
-        )
-    } != i32::try_from(process_size).ok()?
-    {
+    let buffer = (&raw mut process).cast();
+    // SAFETY: buffer is live, writable and exactly size bytes long.
+    if unsafe { nix::libc::proc_pidinfo(pid, flavor, 0, buffer, size) } != size {
         return None;
     }
     let start_time_ticks = process

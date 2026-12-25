@@ -54,6 +54,7 @@ pub(super) fn hostname() -> Result<String, String> {
 #[cfg(windows)]
 pub(super) fn hostname() -> Result<String, String> {
     #[link(name = "Kernel32")]
+    // SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
     unsafe extern "system" {
         fn GetComputerNameW(buffer: *mut u16, size: *mut u32) -> i32;
     }

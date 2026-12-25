@@ -89,7 +89,7 @@ pub(super) fn create_private_directory(path: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 pub(super) fn private_directory_metadata(metadata: &fs::Metadata) -> bool {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    metadata.uid() == unsafe { nix::libc::geteuid() }
+    metadata.uid() == nix::unistd::geteuid().as_raw()
         && metadata.permissions().mode() & 0o7777 == 0o700
 }
 
@@ -297,7 +297,6 @@ impl RepositoryLock {
         {
             use nix::fcntl::{openat, OFlag};
             use nix::sys::stat::Mode;
-            use std::os::fd::AsRawFd;
             use std::os::unix::fs::PermissionsExt;
             let file = fs::File::from(
                 openat(
@@ -322,17 +321,9 @@ impl RepositoryLock {
                     "heartbeat repository lock is not private",
                 ));
             }
-            unsafe extern "C" {
-                fn flock(fd: i32, operation: i32) -> i32;
-            }
-            const LOCK_EX: i32 = 2;
-            // SAFETY: flock receives a live descriptor and a valid exclusive-lock operation.
-            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } != 0 {
-                return Err(CommandFailure::diagnostic(format!(
-                    "heartbeat repository lock: {}",
-                    std::io::Error::last_os_error()
-                )));
-            }
+            file.lock().map_err(|error| {
+                CommandFailure::diagnostic(format!("heartbeat repository lock: {error}"))
+            })?;
             Ok(Self { _file: file })
         }
         #[cfg(windows)]
@@ -409,6 +400,7 @@ impl WindowsOverlapped {
 
 #[cfg(windows)]
 #[link(name = "Kernel32")]
+// SAFETY: these signatures match the documented Win32 ABI; each call states its own proof.
 unsafe extern "system" {
     fn LockFileEx(
         file: std::os::windows::io::RawHandle,
