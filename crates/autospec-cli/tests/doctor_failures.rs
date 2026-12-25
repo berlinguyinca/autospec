@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, UNIX_EPOCH};
 
 #[path = "support/temp_directory.rs"]
 mod temp_directory;
@@ -17,7 +18,10 @@ fn autospec_binary() -> Command {
 }
 
 /// A runs directory with `failing` runs sharing one crash signature, `silent`
-/// failed runs that wrote no stderr, and `ok_runs` clean runs.
+/// failed runs that wrote no stderr, and `ok_runs` clean runs, oldest first.
+///
+/// Each run gets its own time. Runs created within one tick of the file system
+/// clock would share one, and `--last` would then pick among them by name.
 fn runs_dir_with(failing: usize, silent: usize, ok_runs: usize) -> PathBuf {
     let root = temp_dir("runs");
     for index in 0..failing {
@@ -40,6 +44,15 @@ fn runs_dir_with(failing: usize, silent: usize, ok_runs: usize) -> PathBuf {
         let run = root.join(format!("ok-{index:03}"));
         fs::create_dir_all(&run).expect("run dir");
         fs::write(run.join("status.json"), "{\"status\":\"completed\"}").expect("status");
+    }
+    let names = (0..failing)
+        .map(|index| format!("run-{index:03}"))
+        .chain((0..silent).map(|index| format!("silent-{index:03}")))
+        .chain((0..ok_runs).map(|index| format!("ok-{index:03}")));
+    for (second, name) in (1_700_000_000_u64..).zip(names) {
+        fs::File::open(root.join(name))
+            .and_then(|run| run.set_modified(UNIX_EPOCH + Duration::from_secs(second)))
+            .expect("run time");
     }
     root
 }
