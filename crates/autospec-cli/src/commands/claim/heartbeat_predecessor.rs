@@ -16,21 +16,34 @@ pub(super) fn completed_handoff(repo: &fs::File, identity: ClaimMutationIdentity
     ) == HeartbeatReceiptDecision::Completed
 }
 
+/// The predecessor whose heartbeat the next acquirer retires: one that gave its
+/// claim up (`released`), or one recovery took it from (`available`, #3455).
+/// Both leave the same heartbeat behind. An `available` record that names no
+/// claim never had one to retire.
+fn retirable(
+    prior: Option<&ClaimRefHead>,
+) -> Result<Option<(&RunStateRecord, &str)>, CommandFailure> {
+    let Some(record) = prior.map(|head| &head.record) else {
+        return Ok(None);
+    };
+    match (record.state.as_str(), record.claim_id.as_deref()) {
+        ("released" | "available", Some(claim_id)) => Ok(Some((record, claim_id))),
+        ("released", None) => Err(CommandFailure::diagnostic(
+            "released predecessor heartbeat has no claim identity",
+        )),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn retire(
     repo: &str,
     issue: u64,
     prior: Option<&ClaimRefHead>,
 ) -> Result<(), CommandFailure> {
-    let Some(record) = prior
-        .map(|head| &head.record)
-        .filter(|record| record.state == "released")
-    else {
+    let Some((record, claim_id)) = retirable(prior)? else {
         return Ok(());
     };
-    let claim_id = record.claim_id.as_deref().ok_or_else(|| {
-        CommandFailure::diagnostic("released predecessor heartbeat has no claim identity")
-    })?;
     let identity = ClaimMutationIdentity {
         repo,
         issue,
@@ -88,15 +101,9 @@ pub(super) fn retire(
     issue: u64,
     prior: Option<&ClaimRefHead>,
 ) -> Result<(), CommandFailure> {
-    let Some(record) = prior
-        .map(|head| &head.record)
-        .filter(|record| record.state == "released")
-    else {
+    let Some((record, claim_id)) = retirable(prior)? else {
         return Ok(());
     };
-    let claim_id = record.claim_id.as_deref().ok_or_else(|| {
-        CommandFailure::diagnostic("released predecessor heartbeat has no claim identity")
-    })?;
     heartbeat_portable::retire_released(ClaimMutationIdentity {
         repo,
         issue,

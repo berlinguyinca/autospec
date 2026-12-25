@@ -11,12 +11,12 @@ mod agent_role_policy {
 
     /// Pinned Pi `--tools` snapshot for every role policy.
     const TOOLS_SNAPSHOT: [(RolePolicy, &str); 6] = [
-        (RolePolicy::Planner, "read,grep,glob"),
-        (RolePolicy::Scout, "read,grep,glob"),
-        (RolePolicy::Test, "read,grep,glob,bash"),
-        (RolePolicy::Reviewer, "read,grep,glob"),
-        (RolePolicy::Builder, "read,grep,glob,edit,write,bash"),
-        (RolePolicy::Escalation, "read,grep,glob,bash"),
+        (RolePolicy::Planner, "read,grep,find"),
+        (RolePolicy::Scout, "read,grep,find"),
+        (RolePolicy::Test, "read,grep,find,bash"),
+        (RolePolicy::Reviewer, "read,grep,find"),
+        (RolePolicy::Builder, "read,grep,find,edit,write,bash"),
+        (RolePolicy::Escalation, "read,grep,find,bash"),
     ];
 
     fn spec_for(policy: RolePolicy) -> PiSessionSpec {

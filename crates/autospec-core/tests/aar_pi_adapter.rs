@@ -2,7 +2,7 @@
 
 use autospec_core::aar::capsule::RolePolicy;
 use autospec_core::aar::pi::{
-    build_pi_argv, fold_events, parse_pi_event, working_rules_block, PiEvent, PiSessionSpec,
+    build_pi_argv, fold_events, parse_pi_event, pi_thinking_level, working_rules_block, PiEvent, PiSessionSpec,
     WORKING_RULES,
 };
 use autospec_core::aar::reasoning::SamplingProfile;
@@ -61,36 +61,83 @@ fn a_session_appends_extra_rules_after_the_standard_block() {
 }
 
 #[test]
-fn argv_carries_every_policy_decision_as_a_distinct_argument() {
+fn argv_is_a_headless_session_with_every_decision_pi_has_a_flag_for() {
     let argv = build_pi_argv(&spec()).expect("spec is valid");
 
-    assert_eq!(argv[0], "pi");
-    for (flag, value) in [
-        ("--worktree", "/work/autospec"),
-        ("--role", "implementer"),
-        ("--model", "qwen3.8-27b"),
-        ("--reasoning-tokens", "2048"),
-        ("--sampling-profile", "qwen-thinking@v1"),
-        ("--max-context-tokens", "65536"),
-        ("--prefix-cache-key", "abc123"),
-    ] {
-        let index = argv
-            .iter()
-            .position(|entry| entry == flag)
-            .unwrap_or_else(|| panic!("{flag} missing from {argv:?}"));
-        assert_eq!(argv[index + 1], value, "{flag} value");
-    }
+    let role = format!("Role: implementer\n\n{}", working_rules_block());
+    assert_eq!(
+        argv,
+        [
+            "pi",
+            "--print",
+            "--mode",
+            "json",
+            "--session-id",
+            "session-1",
+            "--provider",
+            "inferweave",
+            "--model",
+            "qwen3.8-27b",
+            "--tools",
+            "read,grep,find,edit,write,bash",
+            "--thinking",
+            "low",
+            "--append-system-prompt",
+            role.as_str(),
+        ]
+    );
 }
 
 #[test]
-fn forks_are_disabled_with_an_explicit_flag() {
+fn a_reasoning_budget_becomes_the_level_that_holds_it() {
+    for (tokens, level) in [
+        (0, "off"),
+        (1, "minimal"),
+        (1_024, "minimal"),
+        (1_025, "low"),
+        (8_192, "medium"),
+        (16_384, "high"),
+        (16_385, "xhigh"),
+    ] {
+        assert_eq!(pi_thinking_level(tokens), level, "{tokens}");
+    }
+}
+
+/// The installed Pi is asked, because a test that restates the argv cannot
+/// notice that Pi rejects it (#3508). Without credentials Pi stops after it has
+/// read its options and before any request.
+#[test]
+fn the_installed_pi_accepts_every_option() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let installed = std::env::split_paths(&path).any(|dir| dir.join("pi").is_file());
+    if !installed {
+        eprintln!("skipped: pi is not installed");
+        return;
+    }
+    let home = std::env::temp_dir().join(format!("autospec-pi-argv-{}", std::process::id()));
+    std::fs::create_dir_all(&home).expect("home");
     let argv = build_pi_argv(&PiSessionSpec {
-        allow_forks: false,
+        provider: "openai".to_string(),
         ..spec()
     })
     .expect("spec is valid");
-
-    assert!(argv.contains(&"--no-forks".to_string()));
+    let output = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .arg("prompt")
+        .current_dir(&home)
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", &home)
+        .env("PI_OFFLINE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("pi starts");
+    let _ = std::fs::remove_dir_all(&home);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !said.contains("Unknown option") && !said.contains("Invalid thinking level"),
+        "{said}"
+    );
 }
 
 #[test]

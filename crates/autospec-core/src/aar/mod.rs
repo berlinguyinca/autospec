@@ -108,7 +108,7 @@ pub use outcome::{
     ProfileStats, QualityThreshold, Recommendation,
 };
 pub use pi::{
-    build_pi_argv, fold_events, parse_pi_event, pi_tools_for, PiEvent, PiSessionSpec, WORKING_RULES,
+    build_pi_argv, fold_events, parse_pi_event, pi_thinking_level, pi_tools_for, PiEvent, PiSessionSpec, WORKING_RULES,
 };
 // `EventKind` deliberately stays at `aar::pi_events::EventKind`: the aar level
 // already re-exports `scheduling_contract::EventKind`.

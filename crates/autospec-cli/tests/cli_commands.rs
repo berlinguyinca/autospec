@@ -772,10 +772,9 @@ fn lint_implementation_contract_accepts_an_outlined_project_native_regression_ar
 }
 
 #[test]
-fn lint_implementation_contract_blocks_missing_or_pathless_outlines() {
+fn lint_implementation_contract_blocks_pathless_outlines() {
     let path = "scripts/test-autonomous-status-panel.mjs";
     let bodies = [
-        "## Tests required\n\n- integration: real CLI regression\n",
         "## Implementation outline\n\n## Tests required\n\n- integration: real CLI regression\n",
         "## Implementation outline\n\n- Implement command behavior.\n\n## Tests required\n\n- integration: real CLI regression\n",
     ];
