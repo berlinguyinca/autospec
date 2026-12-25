@@ -5,7 +5,6 @@ use autospec_core::coordination::{
     PullRequestEvidence, QueuePolicy, ReadyQueueInput, RemoteIssue, RemotePullRequest,
     RemotePullRequestCheck,
 };
-use autospec_core::execution::closure::held_for_review_pr_body;
 
 const SAFETY_REVIEW: &str = "## Safety review\n\n<!-- autospec-safety:begin -->\n- **decision:** `SAFETY_PASS`\n<!-- autospec-safety:end -->\n\n";
 
@@ -181,35 +180,6 @@ fn blocks_open_linked_pull_requests_with_nonterminal_checks() {
 
     assert_eq!(blocked.reason.as_deref(), Some("linked_pr_open"));
     assert_eq!(blocked.linked_pr, Some(900));
-}
-
-/// Issue #4295: a conversion that leaves its issue open covers it, before and
-/// after the merge.
-#[test]
-fn holds_an_issue_whose_conversion_says_it_does_not_close_it() {
-    for (open, reason) in [
-        (true, "linked_pr_open"),
-        (false, "linked_pr_merged_undecided"),
-    ] {
-        let mut input = ready_input(vec![issue(
-            401,
-            "## Implementation outline\n\n- edit `src/a.rs`\n",
-            &["auto-implement", "safety:reviewed"],
-        )]);
-        let mut pull = RemotePullRequest::open(
-            900,
-            held_for_review_pr_body(401, "Converted."),
-            vec![RemotePullRequestCheck::in_progress("tests")],
-        );
-        pull.open = open;
-        input.pull_requests = PullRequestEvidence::Available(vec![pull]);
-
-        let plan = plan_ready_queue(&input);
-
-        assert_eq!(plan.blocked[0].reason.as_deref(), Some(reason));
-        assert_eq!(plan.blocked[0].linked_pr, Some(900));
-        assert_eq!(plan.gate_counts.linked_pr_blocked, 1);
-    }
 }
 
 #[test]

@@ -95,3 +95,44 @@ fn contains_issue_reference(text: &str, verb: &str, issue: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RemotePullRequest, RemotePullRequestCheck};
+    use super::*;
+    use crate::execution::closure::{held_for_review_pr_body, partial_fix_pr_body};
+
+    fn verdict(open: bool, body: String, issue: u64) -> Option<(bool, u64)> {
+        let mut pull =
+            RemotePullRequest::open(900, body, vec![RemotePullRequestCheck::in_progress("ci")]);
+        pull.open = open;
+        match linked_pr_with_nonterminal_checks(&PullRequestEvidence::Available(vec![pull]), issue)
+        {
+            LinkedPr::Open(number) => Some((true, number)),
+            LinkedPr::MergedUndecided(number) => Some((false, number)),
+            LinkedPr::None => None,
+            LinkedPr::Unavailable => panic!("the evidence is available"),
+        }
+    }
+
+    /// Issue #4295: a conversion that leaves its issue open covers it, before
+    /// and after the merge.
+    #[test]
+    fn a_conversion_that_does_not_close_its_issue_holds_it() {
+        for body in [
+            held_for_review_pr_body(401, "x"),
+            partial_fix_pr_body(401, "x"),
+        ] {
+            assert_eq!(verdict(true, body.clone(), 401), Some((true, 900)));
+            assert_eq!(verdict(false, body.clone(), 401), Some((false, 900)));
+            assert_eq!(verdict(false, body, 40), None);
+        }
+    }
+
+    /// An issue that was closed on merge and reopened is work again.
+    #[test]
+    fn a_merge_that_closed_its_issue_holds_nothing_after_a_reopen() {
+        assert_eq!(verdict(false, "Closes #401".to_string(), 401), None);
+        assert_eq!(verdict(false, "Refs #401".to_string(), 401), None);
+    }
+}
