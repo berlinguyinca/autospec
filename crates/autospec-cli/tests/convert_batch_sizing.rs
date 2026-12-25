@@ -197,6 +197,30 @@ fn run_pass(
 }
 
 #[test]
+fn a_pass_builds_elsewhere_while_another_holds_the_build_cache() {
+    let work = std::env::temp_dir().join(format!("autospec-conv-cache-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let temp = work.join("tmp");
+    fs::create_dir_all(&temp).unwrap();
+    let (repo, _) = build_fixture(&work, 4611);
+    let cache = work.join("gate-target");
+    fs::create_dir_all(&cache).unwrap();
+    let lock = fs::File::create(cache.join(".autospec-pass.lock")).unwrap();
+    lock.lock().expect("stand in for the other pass");
+
+    let envs = [("TMPDIR", temp.to_str().unwrap())];
+    let (code, stdout) = run_pass(&repo, &work.join("llm"), &work, &[], &envs);
+
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("converted=2"), "{stdout}");
+    assert!(!cache.join("debug").exists(), "the locked cache was built into");
+    let left = fs::read_dir(&temp).unwrap().flatten().map(|entry| entry.file_name());
+    let left = left.filter(|name| name.to_string_lossy().contains("conv-target"));
+    assert_eq!(left.count(), 0, "the private build folder was left behind");
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
 fn a_pass_with_a_deadline_defers_what_it_cannot_finish() {
     let work = std::env::temp_dir().join(format!("autospec-conv-sizing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);

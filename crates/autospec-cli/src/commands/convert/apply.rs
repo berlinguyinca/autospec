@@ -141,6 +141,7 @@ pub(super) fn run_apply(plan: &ConvertPlan) -> Result<(), CommandFailure> {
     // stay on disk, keep their queue entries, and are re-offered next pass —
     // but the outcome says so: a pass that quietly did 1 of 12 and one that
     // did 12 of 12 must not print the same shape of line.
+    let _build_folder = super::gate::cache_claim::claim();
     let started = std::time::Instant::now();
     let fresh = &selection.fresh;
     let mut last_cost: Option<std::time::Duration> = None;

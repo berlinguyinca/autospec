@@ -165,12 +165,12 @@ if grep -qF "api -X PUT /user/starred/berlinguyinca/autospec" "$non_tty_log"; th
 fi
 
 # ── Part 4: post-run orphan check ────────────────────────────────────────────
-# After all invocations complete, no install.sh process belonging to this test
-# run should remain alive. If any are found, the timeout guard was insufficient
-# — a regression of issue #854.
-if pgrep -f "bash.*install.sh.*--skill autospec" >/dev/null 2>&1; then
+# No install.sh process of this run may remain, or the timeout guard was
+# insufficient (issue #854). It is ours if its HOME was made here: other suites
+# run install.sh on the same machine at the same time.
+orphans="$(grep -lsF "HOME=$tmp_root/" /proc/[0-9]*/environ | cut -d/ -f3 | paste -sd, -)"
+if [ -n "$orphans" ] && ps -o pid=,args= -p "$orphans" | grep -F install.sh >&2; then
     echo "FAIL: orphaned install.sh process found after test completed (issue #854 regression)" >&2
-    pgrep -af "bash.*install.sh.*--skill autospec" >&2 || true
     exit 1
 fi
 

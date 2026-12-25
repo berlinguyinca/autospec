@@ -234,14 +234,21 @@ durable false claim.
 
 **`AUTOSPEC_CONVERT_TARGET_DIR` shares one build cache across every
 patch's gate.** A fresh worktree per patch isolates *source*; isolating
-*artifacts* is pure waste, because an artifact is a pure function of its
-inputs and cargo already keys them that way. Measured on the fleet: a
+the *artifacts* of one pass is waste. Measured on the fleet: a
 per-patch `target/` rebuilt the whole dependency tree from `unicode_ident`
 for every patch — 4.4 GB per patch, ~176 GB and 10–16 hours for one batch
 of 40 (#4567). By default the pass points every gate at
 `~/.cache/autospec-convert-target`; set the variable to move it — which is
 required when `AUTOSPEC_GATE_WRAPPER` sends the work to another host, where
 this machine's `~/.cache` is not the filesystem being built on.
+
+**Only one pass at a time uses the cache.** Cargo gives the same crate in two
+worktrees the same artifact, so overlapping passes could judge a patch on
+another worktree's build. A pass therefore locks the cache
+(`.autospec-pass.lock` inside it) before it creates a worktree. A pass that
+finds it locked says so and builds in `autospec-conv-target-<pid>` under the
+temporary directory, which it deletes at the end: a cold build, and room for a
+second one, but a verdict about the right code.
 
 The pass announces the cache once, warm or cold (`gate: build cache at …
 (warm)`), and every stage reports its own elapsed time
