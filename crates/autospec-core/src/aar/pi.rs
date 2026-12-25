@@ -79,56 +79,62 @@ impl PiSessionSpec {
 /// Map a provider-neutral role policy onto Pi's `--tools` value.
 ///
 /// This is the only place a role policy becomes a Pi flag: AutoSpec callers
-/// pass the policy and never see a Pi tool name.
+/// pass the policy and never see a Pi tool name. Pi ignores a name it does not
+/// know, so a wrong one silently takes the tool away.
 pub fn pi_tools_for(policy: RolePolicy) -> String {
-    policy.tools().join(",")
+    let names: Vec<&str> = policy
+        .tools()
+        .iter()
+        .map(|tool| match *tool {
+            "glob" => "find",
+            other => other,
+        })
+        .collect();
+    names.join(",")
 }
 
-/// Build the Pi argv for a session.
+/// The `--thinking` level whose budget holds `reasoning_tokens`.
+///
+/// Pi takes a level, not a token count. The bounds are the budgets Pi itself
+/// gives its levels up to `high`; anything larger asks for `xhigh`.
+pub fn pi_thinking_level(reasoning_tokens: u32) -> &'static str {
+    match reasoning_tokens {
+        0 => "off",
+        1..=1_024 => "minimal",
+        1_025..=2_048 => "low",
+        2_049..=8_192 => "medium",
+        8_193..=16_384 => "high",
+        _ => "xhigh",
+    }
+}
+
+/// Build the argv of one headless Pi session (Pi 0.84.4 and later).
+///
+/// The caller starts it in `spec.worktree`, because Pi works in its current
+/// directory, and passes the task as the prompt. Pi has no flag for the
+/// sampling profile, the context ceiling, the prefix hash or forks: the first
+/// two belong to the model's entry in Pi's configuration, and Pi forks a
+/// session only when asked to.
 ///
 /// Options are kept as distinct argv entries rather than one shell string: the
 /// review dispatcher already learned that joining them re-introduces
 /// shell-specific splitting bugs.
 pub fn build_pi_argv(spec: &PiSessionSpec) -> Result<Vec<String>, String> {
     spec.validate()?;
-    let mut argv = vec![
-        "pi".to_string(),
-        "session".to_string(),
-        "--worktree".to_string(),
-        spec.worktree.clone(),
-        "--session-id".to_string(),
-        spec.session_id.clone(),
-        "--role".to_string(),
-        spec.role.as_str().to_string(),
-        "--tools".to_string(),
-        pi_tools_for(spec.policy),
-        "--provider".to_string(),
-        spec.provider.clone(),
-        "--model".to_string(),
-        spec.model.clone(),
-        "--reasoning-tokens".to_string(),
-        spec.reasoning_tokens.to_string(),
-        "--sampling-profile".to_string(),
-        spec.sampling.identity(),
-        "--temperature".to_string(),
-        format!("{:.2}", spec.sampling.temperature),
-        "--top-p".to_string(),
-        format!("{:.2}", spec.sampling.top_p),
-        "--top-k".to_string(),
-        spec.sampling.top_k.to_string(),
-        "--max-output-tokens".to_string(),
-        spec.sampling.max_output_tokens.to_string(),
-        "--max-context-tokens".to_string(),
-        spec.max_context_tokens.to_string(),
-    ];
-    if !spec.stable_prefix_hash.is_empty() {
-        argv.push("--prefix-cache-key".to_string());
-        argv.push(spec.stable_prefix_hash.clone());
+    let role = format!("Role: {}\n\n{}", spec.role.as_str(), spec.rules().join("\n"));
+    let tools = pi_tools_for(spec.policy);
+    let mut argv = vec!["pi", "--print", "--mode", "json"];
+    for (flag, value) in [
+        ("--session-id", spec.session_id.as_str()),
+        ("--provider", &spec.provider),
+        ("--model", &spec.model),
+        ("--tools", &tools),
+        ("--thinking", pi_thinking_level(spec.reasoning_tokens)),
+        ("--append-system-prompt", &role),
+    ] {
+        argv.extend([flag, value]);
     }
-    if !spec.allow_forks {
-        argv.push("--no-forks".to_string());
-    }
-    Ok(argv)
+    Ok(argv.into_iter().map(str::to_string).collect())
 }
 
 /// Events Pi reports back during a session.
