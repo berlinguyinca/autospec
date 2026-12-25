@@ -90,10 +90,10 @@ LINTER="${AUTOSPEC_SCRIPTS_DIR:-$HOME/.autospec/scripts}/lint-implementation-gat
 if ! bash "$LINTER" --pre-commit --staged "${STAGED_BASE_ARGS[@]}" "${ISSUE_ARGS[@]}" > "$OUT" 2>&1; then
   echo "Pre-commit lint FAILED. Findings:" >&2
   cat "$OUT" >&2
-  echo "" >&2
-  echo "Run 'lint-implementation.sh --pre-commit --directives' to get re-prompt directives, OR fix the listed RULE_IDs and re-stage." >&2
+  printf '%s\n' "" "Run 'lint-implementation.sh --pre-commit --directives' to get re-prompt directives, OR fix the listed RULE_IDs and re-stage." >&2
   exit 1
 fi
+grep '^INFO:OUT_OF_SCOPE:-:-:' "$OUT" >&2 || true
 HOOK_EOF
 
 chmod 755 "$HOOK_PATH"

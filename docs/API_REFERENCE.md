@@ -254,6 +254,11 @@ outline and required tests. `--diff-file` reads an offline unified diff. Finding
 written to standard output in stable `RULE_ID:path:line: message` order; a clean result
 writes no findings.
 
+An issue with neither `## Implementation outline` nor `## Files touched` has no scope to
+hold the diff to. Its files are not refused, and one `INFO:OUT_OF_SCOPE:-:-: not checked`
+line says so. An issue that has either heading but declares no path still refuses every
+file, and the autonomous executor refuses in both cases.
+
 Exit: `0` = no blocking findings, `1` = input failure or one blocking finding,
 `2` = option/usage error or two blocking findings, `3..64` = blocking-finding
 count capped at 64, and `200` = scope explosion. At exit `2`, usage diagnostics

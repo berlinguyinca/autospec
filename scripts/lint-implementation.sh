@@ -804,10 +804,10 @@ validate_implementation_contract_output() {
             contract_cli_failure "malformed implementation-contract CLI output: $finding"
         fi
         case "$finding" in
+            # The issue names no scope at all, so the CLI did not check it (#3364).
+            INFO:OUT_OF_SCOPE:-:-:*) SKIPPED_RULES="$SKIPPED_RULES OUT_OF_SCOPE" ;;
             INFO:*)
-                local info_rule="${finding#INFO:}"
-                info_rule="${info_rule%%:*}"
-                if ! is_skipped "$info_rule"; then
+                if ! is_skipped "$(printf '%s' "$finding" | cut -d: -f2)"; then
                     contract_cli_failure "unexpected INFO finding from implementation-contract CLI: $finding"
                 fi
                 ;;
