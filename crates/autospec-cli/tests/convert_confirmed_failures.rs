@@ -60,7 +60,10 @@ fn convert(name: &str, base: &str, patched: &str) -> String {
     let repo = work.0.join("repo");
     let patches = work.0.join("llm/node-a/out/issue-3727");
     let bin = work.0.join("bin");
-    for directory in [&repo.join("src"), &repo.join("data"), &patches, &bin] {
+    // The pass keeps its worktree here, named after the issue: a shared one would make
+    // tests that run at the same time skip the issue as already being converted.
+    let temp = work.0.join("tmp");
+    for directory in [&repo.join("src"), &repo.join("data"), &patches, &bin, &temp] {
         fs::create_dir_all(directory).expect("fixture directory");
     }
     fs::write(bin.join("gh"), "#!/bin/sh\nexit 0\n").expect("gh");
@@ -101,6 +104,7 @@ fn convert(name: &str, base: &str, patched: &str) -> String {
             "--llm-root",
         ])
         .arg(work.0.join("llm"))
+        .env("TMPDIR", &temp)
         .env("LLM", "/nonexistent-llm-for-this-test")
         .env("PATH", format!("{}:{path}", bin.display()))
         .env("AUTOSPEC_CONVERT_TARGET_DIR", work.0.join("target"))
