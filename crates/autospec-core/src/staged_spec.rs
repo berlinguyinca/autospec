@@ -54,6 +54,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::execution::acceptance_report::report_request;
 use crate::grading::Gate;
 
 /// Header recording the source issue number.
@@ -274,12 +275,11 @@ impl IssueSnapshot {
         prefix.push_str(BODY_SECTION);
         prefix.push('\n');
 
-        // The newline closing the body, and — when the snapshot names a gate
-        // set — the gate section last: the acceptance criteria the worker
-        // satisfies come before the gates that grade the result (#3925). A
-        // snapshot with no gates renders no gate section, as before #3925.
-        // Never truncated.
+        // The newline closing the body, the acceptance report the run owes
+        // (#4295), and last the gate section of a snapshot that names gates:
+        // criteria before the gates that grade them (#3925). Never truncated.
         let mut suffix = String::from('\n');
+        suffix.push_str(&report_request(&self.body));
         if !self.gates.is_empty() {
             suffix.push('\n');
             suffix.push_str(&crate::grading::gate_section(&self.gates));

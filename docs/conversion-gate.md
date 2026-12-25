@@ -411,5 +411,36 @@ Consequences, enforced in `conversion_pass` + `convert`:
 - `--apply` archives a delivered patch to its `out/issue-N/superseded/`
   directory (archival, never deletion) and releases its queue entry, so the
   next pass stops enumerating it.
-- Every PR the pass opens carries `Closes #<issue>.` in the body, so the
-  residue stops accumulating.
+- Every PR the pass opens names its issue with a keyword the tracker or
+  `autospec queue reconcile` reads, so the residue cannot accumulate unseen.
+
+## What a converted PR may close
+
+A green gate says the code is not broken. It does not say the issue is done
+(#4295), so a converted PR refers to its issue and closes it only when every
+acceptance criterion was checked.
+
+The run records the checks in `acceptance.txt`, next to `changes.patch`, one
+line per criterion in the order the issue lists them:
+
+```text
+1: met | crates/api/tests/login.rs::rejects_a_bad_password
+2: partial | the endpoint exists; the UI does not call it yet
+```
+
+The status is `met`, `partial` or `deferred`. `autospec dispatch stage` asks
+for the file in the spec it writes. The PR body lists every criterion with its
+result and ends in one of three lines:
+
+| Report | Last line of the PR body |
+| --- | --- |
+| every criterion `met`, each with a citation | `Closes #N` |
+| every criterion recorded, some not `met` | `Refs #N (does not close it)` |
+| anything else: no report, a malformed one, a `met` without a citation, an issue without a criteria list, an issue that could not be read | `Refs #N (NOT closing: held for supervisor review; …)` |
+
+After such a merge the issue is still open and labelled, so both queues hold it
+back: `autospec queue ready` reports it blocked as `linked_pr_merged_undecided`,
+and `scripts/refresh-queue.sh` leaves it out. `autospec queue reconcile` lists
+these issues. To release one, check its criteria and close it. If something is
+missing, file that as a new issue first: the pass does not convert a second
+patch for an issue whose PR has merged.

@@ -461,13 +461,13 @@ fn comments_that_exceed_the_budget_shrink_the_body_to_the_marker() {
 
 #[test]
 fn a_no_comment_spec_is_byte_identical_to_the_pre_4020_layout() {
-    // The budget must not move a byte of a spec that already fits: this is
-    // the exact layout staging produced before #4020, pinned byte for byte.
+    // The budget must not move a byte of a spec that already fits: the layout
+    // before #4020, byte for byte, then the acceptance report request (#4295).
     let mut source = snapshot();
     source.comments.clear();
-
     let text = source.stage(&environment(), STAGED_AT);
-
+    let request = autospec_core::execution::acceptance_report::report_request(&source.body);
+    assert!(request.contains("each of the 1 acceptance criteria"));
     let expected = format!(
         "{HEADER_ISSUE} 50\n\
          {HEADER_STAGED_AT} {STAGED_AT} ({})\n\
@@ -498,7 +498,7 @@ fn a_no_comment_spec_is_byte_identical_to_the_pre_4020_layout() {
         format_timestamp(BODY_EDITED_AT)
     );
 
-    assert_eq!(text, expected);
+    assert_eq!(text, expected + &request);
 }
 
 // ------------------------------------------------------------- freshness --
