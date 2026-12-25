@@ -441,11 +441,11 @@ gate_rust_ownership_contracts() {
 gate_rust_workspace_test() {
     step "workspace test suite"
     rust_env
-    # --no-fail-fast, for the reason build-test states: without it cargo stops
-    # at the first failing test binary, so one long-standing failure hides
-    # every later binary. Keeping it means this gate reports the WHOLE failure
-    # set in one run, which is the difference between one investigation and
-    # seven.
+    # Compiling takes about 3 minutes. It once hung, and held the build lock that
+    # rust-validate waits for until the pipeline's own limit.
+    timeout -k 30 900 cargo test --workspace --no-run ||
+        { echo "compiling the tests failed, or was stopped after 15 minutes"; return 1; }
+    # --no-fail-fast: one failing test binary must not hide the later ones.
     cargo test --workspace --no-fail-fast
 }
 

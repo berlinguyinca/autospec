@@ -221,6 +221,38 @@ fn a_pass_builds_elsewhere_while_another_holds_the_build_cache() {
 }
 
 #[test]
+fn a_pass_leaves_an_issue_another_pass_is_converting_alone() {
+    let work = std::env::temp_dir().join(format!("autospec-conv-claim-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let temp = work.join("tmp");
+    fs::create_dir_all(&temp).unwrap();
+    let (repo, issue) = build_fixture(&work, 4621);
+    // The other pass: its worktree, no pull request yet, and its lock.
+    let branch = format!("conv-{issue}");
+    let worktree = temp.join(format!("autospec-conv-{branch}"));
+    run_git(&repo, &["worktree", "add", "-q", "-B", &branch, worktree.to_str().unwrap()]);
+    fs::write(worktree.join("in-progress"), "").unwrap();
+    let lock = fs::File::create(temp.join(format!("autospec-conv-{branch}.lock"))).unwrap();
+    lock.lock().expect("stand in for the other pass");
+    let envs = [("TMPDIR", temp.to_str().unwrap())];
+
+    let (code, stdout) = run_pass(&repo, &work.join("llm"), &work, &[], &envs);
+
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("converted=1"), "{stdout}");
+    assert!(stdout.contains("another pass is converting it"), "{stdout}");
+    assert!(worktree.join("in-progress").exists(), "the live worktree was deleted");
+
+    // A pass that was killed leaves its worktree, but not its lock.
+    drop(lock);
+    let (code, stdout) = run_pass(&repo, &work.join("llm"), &work, &[], &envs);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains(&format!("#{issue}")), "{stdout}");
+    assert!(!worktree.exists(), "the abandoned worktree was not replaced");
+    let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
 fn a_pass_with_a_deadline_defers_what_it_cannot_finish() {
     let work = std::env::temp_dir().join(format!("autospec-conv-sizing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);

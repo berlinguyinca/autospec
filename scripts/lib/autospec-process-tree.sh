@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # scripts/lib/autospec-process-tree.sh — shared process-tree kill helper (issue #2751).
 #
-# Extracts the group-leader-safe kill_tree idiom duplicated across
-# autospec-autonomous-{run,verify,explore}-drain.sh and
-# scripts/autospec-explore.sh:224 (_explore_kill_tree) into one sourced lib.
+# Callers source this and define no kill function of their own (#2755).
 #
 # Public entry point: autospec_kill_tree <pid> <policy> [grace_ticks]
 #   none               - signal only the exact pid (no recursion, no group signal)
@@ -20,8 +18,7 @@ _autospec_pt_pgid() {
     ps -o pgid= -p "$1" 2>/dev/null | tr -d ' '
 }
 
-# Refuse pid 0, pid 1, our own pid, and anything sharing our own process group —
-# these guards run BEFORE any signal is considered, for every policy.
+# Runs BEFORE any signal, for every policy; also refuses our own process group.
 _autospec_pt_safe_pid() {
     local pid="$1" self_pgid target_pgid
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
@@ -47,10 +44,8 @@ _autospec_pt_escalate() {
     kill -KILL "$pid" 2>/dev/null || true
 }
 
-# Post-order PPID-chain walk: kills descendants before the pid itself. Reaches
-# anything still linked by parent-child, including a descendant that changed
-# its own process group (e.g. via nested setsid) — but NOT a descendant that
-# was reparented away (orphaned) before this walk started.
+# Post-order PPID-chain walk: descendants before the pid itself. Reaches one in
+# its own process group (nested setsid), but not one already reparented away.
 _autospec_pt_descend() {
     local pid="$1" grace="$2" child
     for child in $(pgrep -P "$pid" 2>/dev/null || true); do
@@ -59,9 +54,8 @@ _autospec_pt_descend() {
     _autospec_pt_escalate "$pid" "$grace"
 }
 
-# Group-directed signal: reaches every member of the pgid regardless of the
-# PPID chain (so it catches orphans reparented within the same group), but
-# never a descendant that escaped into its own separate group.
+# Group-directed signal: reaches orphans reparented within the group, but never
+# a descendant that escaped into its own.
 _autospec_pt_group_kill() {
     local pgid="$1" grace="$2" i=0
     kill -TERM -- "-$pgid" 2>/dev/null || return 0
@@ -105,10 +99,8 @@ autospec_kill_tree() {
                 echo "autospec_kill_tree: pid $pid is not its own process-group leader; refusing 'separate-recursive'" >&2
                 return 3
             fi
-            # Walk the still-live PPID chain FIRST (catches nested-setsid
-            # escapees while the leader still links to them), then group-kill
-            # by pgid (catches orphans; a pgid signal works even after the
-            # leader pid itself has already died in the descend above).
+            # The walk FIRST, while the leader still links to nested-setsid
+            # escapees; the group signal works even after the leader has died.
             _autospec_pt_descend "$pid" "$grace"
             _autospec_pt_group_kill "$pgid" "$grace"
             ;;
@@ -117,4 +109,13 @@ autospec_kill_tree() {
             return 2
             ;;
     esac
+}
+
+# Our own child: its group if setsid made one, else (macOS) not the group, it is ours.
+autospec_kill_child_tree() {
+    if [ "$(_autospec_pt_pgid "$1")" = "$1" ]; then
+        autospec_kill_tree "$1" separate-recursive
+    else
+        _autospec_pt_descend "$1" 20
+    fi
 }

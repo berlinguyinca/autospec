@@ -57,13 +57,14 @@ fn windows_rename_buffer_includes_the_complete_abi_header_and_utf16_name() {
     let buffer = build_windows_file_rename_info_buffer(root_directory, &destination)
         .expect("rename information buffer");
 
+    let size = windows_file_rename_info_size(&destination);
     assert_eq!(
-        buffer.len(),
-        std::mem::size_of::<WindowsFileRenameInfo>()
-            + destination.len() * std::mem::size_of::<u16>()
-            + std::mem::size_of::<u16>()
+        size,
+        std::mem::size_of::<WindowsFileRenameInfo>() + "42.json\0".len() * 2
     );
+    assert!(std::mem::size_of_val(buffer.as_slice()) >= size);
     let info = buffer.as_ptr().cast::<WindowsFileRenameInfo>();
+    assert!(info.is_aligned());
     // SAFETY: the builder returned an initialized header followed by the encoded name.
     unsafe {
         assert_eq!((*info).flags, 0);
@@ -73,10 +74,11 @@ fn windows_rename_buffer_includes_the_complete_abi_header_and_utf16_name() {
             (destination.len() * std::mem::size_of::<u16>()) as u32
         );
         assert_eq!(
-            std::slice::from_raw_parts((*info).file_name.as_ptr(), destination.len()),
+            std::slice::from_raw_parts((&raw const (*info).file_name).cast::<u16>(), destination.len()),
             destination
         );
-        assert_eq!(*(*info).file_name.as_ptr().add(destination.len()), 0);
+        let name = (&raw const (*info).file_name).cast::<u16>();
+        assert_eq!(name.add(destination.len()).read(), 0);
     }
 }
 

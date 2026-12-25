@@ -148,6 +148,10 @@ fn autonomous_executor_bridge_spawn_log_failure_cleans_without_releasing_child()
     );
 }
 
+/// The child sleeps for 30 seconds, so ending well before that proves the handshake did not
+/// wait for it. The handshake alone may take 2 seconds; the rest is for a busy host.
+const HANDSHAKE_BOUND: Duration = Duration::from_secs(15);
+
 #[test]
 fn autonomous_executor_bridge_never_ready_handshake_times_out_and_reaps() {
     let environment = test_environment();
@@ -175,7 +179,7 @@ fn autonomous_executor_bridge_never_ready_handshake_times_out_and_reaps() {
         "unexpected error: {error}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < HANDSHAKE_BOUND,
         "ready handshake exceeded its test deadline"
     );
 }
@@ -208,7 +212,7 @@ fn autonomous_executor_bridge_never_close_exec_status_times_out_and_reaps() {
         "unexpected error: {error}"
     );
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < HANDSHAKE_BOUND,
         "exec-status handshake exceeded its test deadline"
     );
     let persisted = PersistedInvocation::from_json(

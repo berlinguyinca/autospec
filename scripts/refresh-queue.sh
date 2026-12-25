@@ -322,10 +322,10 @@ refresh_repo() {
           ]' "$work_dir/issues.json" "$work_dir/prs.json")"
     printf '%s' "$excluded_json" > "$work_dir/excluded.json"
     # Dispatchable = open + auto-implement minus PR-covered, in tracker order.
-    dispatchable_json="$(jq -n '
-        input as $issues
-        | input as $excluded
-        | $issues - $excluded' "$work_dir/issues.json" "$work_dir/excluded.json")"
+    dispatchable_json="$(jq -n 'input as $issues | $issues - input' "$work_dir/issues.json" "$work_dir/excluded.json")"
+    # `queue ready` admits only safety:reviewed issues: count those still waiting on it (#4658).
+    unreviewed_total=$((unreviewed_total + $(jq -s --argjson queued "$dispatchable_json" 'add // [] | map(select(
+        IN(.number; $queued[]) and all(.labels[]?; .name != "safety:reviewed"))) | length' "$issues_file")))
     last_excluded="$(jq 'length' <<<"$excluded_json")"
     repo="$r" jq -c '[ .[] | { repo: env.repo, number: . } ]' <<<"$dispatchable_json" >> "$entries_file"
     last_dispatched="$(jq 'length' <<<"$dispatchable_json")"
@@ -342,7 +342,7 @@ write_queue() {
         fail "cannot create queue directory: $dir"
     fi
     if [ "$dir" = "$HOME/.autospec" ]; then
-        chmod 700 -- "$dir"
+        chmod -- 700 "$dir"
     fi
     if ! tmp="$(mktemp -- "$dir/.refresh-queue.XXXXXX")"; then
         fail "cannot create temporary queue file in $dir"
@@ -351,7 +351,7 @@ write_queue() {
         rm -f -- "$tmp"
         fail "cannot serialize queue"
     fi
-    chmod 600 -- "$tmp"
+    chmod -- 600 "$tmp"
     if ! mv -f -- "$tmp" "$file"; then
         rm -f -- "$tmp"
         fail "cannot replace queue file: $file"
@@ -425,7 +425,7 @@ fi
 # set of repos, and every entry is stamped with the repo it belongs to.
 entries_file="$work_dir/entries.jsonl"
 : > "$entries_file"
-excluded_total=0
+excluded_total=0 unreviewed_total=0
 per_repo_lines=()
 for r in "${repos[@]}"; do
     refresh_repo "$r" "$entries_file"
@@ -489,8 +489,8 @@ if [ ${#repos[@]} -gt 1 ]; then
         printf '%s\n' "$line"
     done
 fi
-printf 'queue: %s -> %s, dropped %s resolved, added %s newly labelled\n' \
-    "$old_count" "$new_count" "$dropped_count" "$added_count"
+printf 'queue: %s -> %s, dropped %s resolved, added %s newly labelled\nunreviewed: %s, run "autospec queue review-safety" to admit them\n' \
+    "$old_count" "$new_count" "$dropped_count" "$added_count" "$unreviewed_total"
 
 # Issue #3736: establish the spec precondition for every queued issue, then
 # report eligibility (not just membership) so a silent filter is surfaced.

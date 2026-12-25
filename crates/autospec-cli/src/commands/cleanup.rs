@@ -366,11 +366,11 @@ mod tests {
         ))
     }
 
-    /// A real git repository with one commit (issue #3195: real repos, no
-    /// mocks).
+    /// A real git repository with one commit (#3195), at the path git reports.
     fn init_repo(label: &str) -> PathBuf {
         let dir = temp_root(label);
         std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
         git(&dir, &["init", "-q"]);
         git(&dir, &["config", "user.email", "cleanup@test"]);
         git(&dir, &["config", "user.name", "cleanup"]);
