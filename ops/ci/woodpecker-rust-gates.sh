@@ -211,8 +211,14 @@ prune_ci_homes() {
     fi
     echo "ci-home prune: removing"
     printf '%s\n' "$stale" | sed 's/^/  /'
+    # A stale home can hold runtime-generation artifacts written by another uid.
+    # The loop's status is its last iteration's, so one such directory aborted
+    # gate_rust_tools under `set -e` and skipped the eight steps behind it.
+    # Housekeeping this function's own comment calls optional names what it could
+    # not remove; it does not gate the build.
     printf '%s\n' "$stale" | while IFS= read -r dir; do
-        [ -n "$dir" ] && rm -rf "$dir"
+        [ -n "$dir" ] || continue
+        rm -rf "$dir" 2> /dev/null || echo "  WARN: $dir not fully removed" >&2
     done
 }
 

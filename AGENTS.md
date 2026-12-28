@@ -539,8 +539,10 @@ head branch of another open PR (no orphan target branches).
 
 - Advisory by default (`INFO` findings, exit 0); blocking under
   `AUTOSPEC_PR_SIZE_STRICT=1` (`ERROR` findings, exit 1).
-- CI: `.github/workflows/stack-guard.yml` runs it per PR in advisory mode. Set the
-  `STACK_GUARD_STRICT` repository variable to `1` to make it blocking.
+- CI: the `stack-guard` step of `.woodpecker.yml` runs it per PR in advisory
+  mode (`AUTOSPEC_PR_SIZE_STRICT: "0"`); set that to `1` to make it blocking.
+  It ran as `.github/workflows/stack-guard.yml` until `bcf8fd4f` removed every
+  GitHub Actions workflow.
 - `AUTOSPEC_STACK_DEFAULT_BRANCH` overrides the default-branch name (else `gh repo view`).
 - Tests: `tests/stack-guard.bats`.
 
