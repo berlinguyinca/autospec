@@ -308,11 +308,21 @@ Each of those consumes this model rather than duplicating it.
   `crates/autospec-cli/tests/initiative_commands.rs`.
 - `scripts/autospec-initiative-contract.sh` — checks that the module surface,
   the CLI subcommands, the schema, and this design document stay in step. It
-  exits non-zero on drift and is ready to run as a CI gate; adding the step to
-  `.github/workflows/rust.yml` needs a token with `workflow` scope, so it is
-  currently run on demand:
+  exits non-zero on drift.
 
-  ```yaml
-  - name: Initiative contract
-    run: bash scripts/autospec-initiative-contract.sh
-  ```
+  It runs as the `check_autospec_initiative_contract` gate in the validation
+  catalog, so `cargo run -p autospec-cli -- validate` executes it, `--fast`
+  included: the script only greps tracked files, so it carries no suite cost.
+  The gate is deliberately in the catalog rather than in a GitHub Actions
+  workflow, because this repository has none — all seven workflows were removed
+  in `bcf8fd4f` when Actions billing failed, and the catalog is the gate that
+  actually runs.
+
+  Registering a catalog check touches five places, all of which must move
+  together or the frozen-catalog tests fail: `STANDARD_CHECK_IDS` and
+  `LEGACY_TOP_LEVEL_CALL_IDS` in `validation/catalog/catalog_ids.rs`, the owner
+  arm in `validation/catalog.rs`, the `ExternalCheck` variant and its runner in
+  `validation/external.rs`, and the frozen id list in
+  `tests/fixtures/validation-cutover/catalog-v1.json`. `LEGACY_TOP_LEVEL_CALL_IDS`
+  is the load-bearing one: an id absent from it is owned but never invoked, so
+  it registers as a gate while silently never running.

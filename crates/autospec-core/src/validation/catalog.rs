@@ -453,6 +453,9 @@ impl ValidationCheck {
                 CheckOwner::ExternalBatch(ExternalCheck::ConstitutionValidation)
             }
             "check_install_tests" => CheckOwner::ExternalBatch(ExternalCheck::InstallTests),
+            "check_autospec_initiative_contract" => {
+                CheckOwner::ExternalBatch(ExternalCheck::InitiativeContract)
+            }
             "check_control_plane_bootstrap_contract" => {
                 CheckOwner::ExternalBatch(ExternalCheck::ControlPlaneBootstrap)
             }

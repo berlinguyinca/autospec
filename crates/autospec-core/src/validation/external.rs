@@ -107,6 +107,7 @@ pub enum ExternalCheck {
     Phase4TestSuites,
     ValidationMatrixSmoke,
     ShellLint,
+    InitiativeContract,
 }
 
 impl ExternalCheck {
@@ -319,9 +320,29 @@ impl ExternalCheck {
             Self::Phase4TestSuites => run_phase4_test_suites(id, required, root),
             Self::ValidationMatrixSmoke => run_validation_matrix_smoke(id, required, root),
             Self::ShellLint => run_shell_lint(id, required, root),
+            Self::InitiativeContract => run_initiative_contract(id, required, root),
         }
     }
 }
+// The Initiative layer's vocabulary — roles, task states, coverage states,
+// repository capabilities, CLI subcommands, registry paths — is repeated across
+// the core module, the CLI, the JSON schema, and the design document. The script
+// fails when any of the four drifts from the others; without it the drift is
+// silent, because each copy is independently valid.
+fn run_initiative_contract(id: &str, required: bool, root: &Path) -> CheckResult {
+    const SCRIPT: &str = "scripts/autospec-initiative-contract.sh";
+    if !root.join(SCRIPT).is_file() {
+        return failure(id, required, &format!("{SCRIPT}: required file missing"));
+    }
+    run_commands(
+        id,
+        required,
+        root,
+        [ToolCommand::new("bash", [SCRIPT])
+            .expect("the initiative contract gate is a direct script invocation")],
+    )
+}
+
 fn run_validation_matrix_smoke(id: &str, required: bool, root: &Path) -> CheckResult {
     run_commands(
         id,

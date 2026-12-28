@@ -41,8 +41,8 @@ fn catalog_records_legacy_execution_reachability_without_expanding_it() {
     // +2: the loud-failure verification gates (#3535); +1: pipeline-verdict
     // ratchet (#3716); +1: restore-visibility ratchet (#3878); +1: the
     // generated-artifact consumer-drift ratchet (#3893).
-    assert_eq!(calls.len(), 164); // +1: shell-lint gate (#3856)
-    assert_eq!(calls.iter().copied().collect::<BTreeSet<_>>().len(), 159); // a call no gate repeats
+    assert_eq!(calls.len(), 165); // +1: shell-lint gate (#3856); +1: initiative contract gate
+    assert_eq!(calls.iter().copied().collect::<BTreeSet<_>>().len(), 160); // a call no gate repeats
     assert_eq!(
         catalog
             .checks()
@@ -71,14 +71,14 @@ fn catalog_records_legacy_execution_reachability_without_expanding_it() {
 
 #[test]
 fn frozen_catalog_contains_every_named_shell_gate() {
-    assert_eq!(frozen_catalog_ids().len(), 176); // +1: #3483; +2: #3485; +1: #3497; +2: #3535; +1: #3716; +1: #3893; +1: #3210; +1: #3856; +1: skill-CLI reference gate (#3813)
+    assert_eq!(frozen_catalog_ids().len(), 177); // +1: #3483; +2: #3485; +1: #3497; +2: #3535; +1: #3716; +1: #3893; +1: #3210; +1: #3856; +1: skill-CLI reference gate (#3813); +1: initiative contract gate
 }
 
 #[test]
 fn frozen_catalog_keeps_the_flag_sentinel_docs_gate_in_declaration_order() {
     let ids = frozen_catalog_ids();
 
-    assert_eq!(ids.len(), 176);
+    assert_eq!(ids.len(), 177);
     assert_eq!(ids[5], "check_flag_sentinel_docs");
 }
 
@@ -1816,4 +1816,24 @@ fn catalog_assigns_gap_miner_contract_to_a_typed_external_batch() {
             .map(|check| &check.owner),
         Some(&CheckOwner::ExternalBatch(ExternalCheck::GapMinerContract))
     );
+}
+
+#[test]
+fn catalog_runs_the_initiative_contract_gate_at_top_level() {
+    let catalog = ValidationCatalog::standard();
+
+    let check = catalog
+        .checks()
+        .iter()
+        .find(|check| check.id == "check_autospec_initiative_contract")
+        .expect("the initiative contract gate is registered");
+
+    assert_eq!(
+        check.owner,
+        CheckOwner::ExternalBatch(ExternalCheck::InitiativeContract)
+    );
+    // TopLevel is the part that makes this a gate rather than a dormant slot:
+    // an InternalComponent id is owned but never invoked by `autospec validate`.
+    assert_eq!(check.reachability, CheckReachability::TopLevel);
+    assert!(check.required, "a drift gate that cannot fail is not a gate");
 }
