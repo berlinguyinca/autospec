@@ -109,6 +109,8 @@ pub enum ExternalCheck {
     ValidationMatrixSmoke,
     ShellLint,
     InitiativeContract,
+    AarContract,
+    AgenticRagContract,
 }
 
 impl ExternalCheck {
@@ -322,6 +324,8 @@ impl ExternalCheck {
             Self::ValidationMatrixSmoke => direct_scripts::matrix_smoke(id, required, root),
             Self::ShellLint => run_shell_lint(id, required, root),
             Self::InitiativeContract => direct_scripts::initiative_contract(id, required, root),
+            Self::AarContract => direct_scripts::aar_contract(id, required, root),
+            Self::AgenticRagContract => direct_scripts::agentic_rag_contract(id, required, root),
         }
     }
 }

@@ -458,6 +458,10 @@ impl ValidationCheck {
             "check_autospec_initiative_contract" => {
                 CheckOwner::ExternalBatch(ExternalCheck::InitiativeContract)
             }
+            "check_aar_contract" => CheckOwner::ExternalBatch(ExternalCheck::AarContract),
+            "check_agentic_rag_contract" => {
+                CheckOwner::ExternalBatch(ExternalCheck::AgenticRagContract)
+            }
             "check_control_plane_bootstrap_contract" => {
                 CheckOwner::ExternalBatch(ExternalCheck::ControlPlaneBootstrap)
             }

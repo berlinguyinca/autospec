@@ -169,6 +169,8 @@ pub(super) const LEGACY_TOP_LEVEL_CALL_IDS: &[&str] = &[
     "check_generated_artifact_integrity",
     "check_cross_language_boundaries",
     "check_autospec_initiative_contract",
+    "check_aar_contract",
+    "check_agentic_rag_contract",
 ];
 
 pub(super) const STANDARD_CHECK_IDS: &[&str] = &[
@@ -349,4 +351,6 @@ pub(super) const STANDARD_CHECK_IDS: &[&str] = &[
     "check_shell_lint",
     "check_skill_cli_commands",
     "check_autospec_initiative_contract",
+    "check_aar_contract",
+    "check_agentic_rag_contract",
 ];

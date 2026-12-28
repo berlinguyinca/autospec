@@ -177,6 +177,8 @@
     "check_cross_language_boundaries",
     "check_shell_lint",
     "check_skill_cli_commands",
-    "check_autospec_initiative_contract"
+    "check_autospec_initiative_contract",
+    "check_aar_contract",
+    "check_agentic_rag_contract"
   ]
 }
