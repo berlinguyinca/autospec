@@ -99,8 +99,9 @@ pub fn issue_number_from_trailer(text: &str) -> Option<u64> {
     for line in text.lines() {
         let line = line.trim_start();
         for keyword in LINK_TRAILER_KEYWORDS {
-            let matched =
-                line.len() >= keyword.len() && line[..keyword.len()].eq_ignore_ascii_case(keyword);
+            let matched = line
+                .get(..keyword.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(keyword));
             if !matched {
                 continue;
             }

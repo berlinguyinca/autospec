@@ -67,6 +67,74 @@ esac
     let _ = fs::remove_dir_all(&work);
 }
 
+/// Issue #4295: work that merged without closing its issue is not queued again,
+/// neither by the refresh nor by the check right before a dispatch.
+#[test]
+fn an_issue_whose_conversion_merged_without_closing_it_is_not_dispatched_again() {
+    let work = fixture("merged-hold");
+    let stub = |name: &str, script: &str| {
+        let path = work.join(name);
+        fs::write(&path, script).expect(name);
+        assert!(Command::new("chmod")
+            .args(["+x", path.to_str().unwrap()])
+            .status()
+            .expect("chmod")
+            .success());
+    };
+    stub(
+        "gh",
+        r##"#!/bin/sh
+case "$2" in
+  *page=[2-9]*) echo '[]' ;;
+  *head=me:conv-1\&*) echo '[{"number":90,"head":{"ref":"conv-1"},"merged_at":"2026-01-01T00:00:00Z","body":"Refs #1 (NOT closing: held for supervisor review; x)"}]' ;;
+  *head=me:conv-2\&*) echo '[{"number":91,"head":{"ref":"conv-2"},"merged_at":null,"body":"Refs #2 (does not close it)"}]' ;;
+  *pulls*) echo '[]' ;;
+  *issues\?*) echo '[{"number":1,"labels":[]},{"number":2,"labels":[]},{"number":3,"labels":[]}]' ;;
+  *issues/*) echo '{"number":0,"body":"spec"}' ;;
+  *) echo '{"full_name":"me/repo","name":"auto-implement"}' ;;
+esac
+"##,
+    );
+    stub(
+        "autospec",
+        r#"#!/bin/sh
+echo '{"merged_but_open":[{"issue":1,"branch":"conv-1","kind":"held_for_review"},{"issue":3,"branch":"someone/else","kind":"partial_fix"}]}'
+"#,
+    );
+    let refresh = |args: &[&str]| {
+        Command::new("bash")
+            .arg(repo_root().join("scripts/refresh-queue.sh"))
+            .args(["--repo", "me/repo", "--out"])
+            .arg(work.join("queue.json"))
+            .arg("--spec-dir")
+            .arg(work.join("specs"))
+            .args(args)
+            .env(
+                "PATH",
+                format!("{}:{}", work.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("AUTOSPEC_QUEUE_BIN", work.join("autospec"))
+            .output()
+            .expect("refresh-queue")
+    };
+
+    let report = text(&refresh(&[]));
+    assert!(report.contains("held 1 issues"), "{report}");
+    let queue = fs::read_to_string(work.join("queue.json")).expect("queue");
+    assert!(!queue.contains("\"number\":1"), "{queue}");
+    assert!(
+        queue.contains("\"number\":2") && queue.contains("\"number\":3"),
+        "{queue}"
+    );
+
+    let refused = refresh(&["--check", "1"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    assert!(text(&refused).contains("already has a merged PR: #90"));
+    // A pull request that was closed unmerged delivered nothing.
+    assert_eq!(refresh(&["--check", "2"]).status.code(), Some(0));
+    let _ = fs::remove_dir_all(&work);
+}
+
 /// Issue #3333: the confidence the verifier reports is the detector's.
 #[test]
 fn the_verifier_reports_the_confidence_the_stack_detector_wrote() {

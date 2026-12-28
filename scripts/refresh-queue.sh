@@ -18,14 +18,11 @@
 #         excluded 29 issues that already have an open PR
 #         queue: 202 -> 134, dropped 86 resolved, added 18 newly labelled
 #
-# Background (issue #3658): the queue also carried issues whose work was already done
-# — on a live fleet 21% of queued issues had an open PR (in review, awaiting merge)
-# and the dispatcher re-dispatched them. The filter looked only at the PROBLEM state
-# (issue open, label present) and ignored the SOLUTION state (an open PR exists). This
-# script applies that filter at refresh time too:
+# Background (issue #3658): 21% of a live fleet's queue already had an open PR and
+# was re-dispatched, so the refresh also looks at the state of the solution:
 #
 #   * Excludes every issue that already has an open PR. An issue is "covered" when
-#     any open PR has head branch `fix/issue-N`, or its body references the issue
+#     any open PR has head branch `fix/issue-N` or `conv-N`, or its body references the issue
 #     with a closing verb ("Closes #N", "Fixes #N", "Resolves #N" — case-insensitive,
 #     no partial-number matches such as #36580).
 #   * Filtering, not deletion: the script never mutates GitHub state. If a PR is
@@ -35,10 +32,8 @@
 #     (exit 2 — the same refusal channel `autospec claim acquire` uses for
 #     in-flight issues).
 #
-# Background (issue #3686): the queue covered one repository, so a defect found in
-# any other in-scope repo could be filed, labelled and prioritised and no agent
-# would ever see it — work that *looks* scheduled but is never dispatched. The
-# queue is now multi-repository, and coverage is asserted:
+# Background (issue #3686): labelled work in any repository but one was never
+# dispatched. The queue is multi-repository, and coverage is asserted:
 #
 #   * The repo option is repeatable: the queue covers the set of repos given, and
 #     the default (current repo) still works unchanged.
@@ -53,11 +48,8 @@
 #     dispatching into, taken from the queue entry.
 #
 # Background (issue #3736): the dispatcher also requires a staged spec at
-# <spec-dir>/<n>.md (non-empty) for every queued issue, and that check was a
-# bare `|| continue` with no producer that ever established it — a queue of 146
-# advertised 146 items of work but could dispatch six, the other 69 (the newest,
-# i.e. exactly the work filed to fix the pipeline) silently unrunnable. This
-# script is now the component that establishes that precondition:
+# <spec-dir>/<n>.md (non-empty) for every queued issue, and nothing produced
+# them: a queue of 146 could dispatch six. This script establishes them:
 #
 #   * For every queued issue whose staged spec is missing or empty, fetch its
 #     body from GitHub (where gh is authenticated) and write it to
@@ -68,14 +60,10 @@
 #     established (body missing/empty on GitHub), so a silent filter is
 #     surfaced instead of inferred.
 #
-# Background (issue #4002): this queue was once built from list calls capped
-# at a literal page limit — its sibling conversion script convert3.sh carried
-# the same cap, and the sibling call sites were enumerated repo-wide as part
-# of the fix. A truncated exclusion set silently re-queues issues whose PRs
-# already cover them. convert3.sh is superseded by the current conversion
-# pass; in this script every list fetch goes through fetch_pages, which owns
-# the page size in one place. A call site passes the endpoint's filters —
-# never its own per_page.
+# Issue #4002: every list fetch goes through fetch_pages, which owns the page
+# size; a truncated exclusion set silently re-queues covered issues.
+# Issue #4295: an issue whose conversion merged without closing it is held out of
+# the queue until someone decides (`autospec queue reconcile` lists them).
 #
 # Usage:
 #   refresh-queue.sh [refresh options]
@@ -103,7 +91,7 @@
 # Exit codes:
 #   0  refresh OK (queue written) / check pass (no open PR for the issue)
 #   1  usage error
-#   2  check refused: issue N already has an open PR
+#   2  check refused: issue N already has an open PR, or a merged one that left it open
 #   3  refresh/check failed (missing gh or jq, API error, non-array response,
 #      covered repo unreachable, or covered repo missing the auto-implement
 #      label) — fail-closed: any previous queue file is left untouched.
@@ -265,8 +253,9 @@ run_check() {
         (env.check_issue | tonumber) as $issue
         | (add // []) as $prs
         | [ $prs[]
+            | select(.merged_at == null or ((.body // "") | test("does not close it|NOT closing: held")))
             | select(
-                (.head.ref == ("fix/issue-" + ($issue | tostring)))
+                (.head.ref | IN("fix/issue-\($issue)", "conv-\($issue)"))
                 or (((.body // "") | test(
                     "(?i)\\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[[:space:]]+#"
                     + ($issue | tostring) + "([^0-9]|$)"))))
@@ -275,11 +264,12 @@ run_check() {
         fail "jq failed while matching open PRs"
     fi
     if [ -n "$match" ]; then
-        local pr_number pr_branch
+        local pr_number pr_branch pr_state
+        pr_state="$(jq -r 'if .merged_at then "a merged" else "an open" end' <<<"$match")"
         pr_number="$(jq -r '.number' <<<"$match")"
         pr_branch="$(jq -r '.head.ref' <<<"$match")"
-        printf 'refresh-queue.sh: issue %s already has an open PR: #%s (head %s) — refusing dispatch\n' \
-            "$n" "$pr_number" "$pr_branch" >&2
+        printf 'refresh-queue.sh: issue %s already has %s PR: #%s (head %s) — refusing dispatch\n' \
+            "$n" "$pr_state" "$pr_number" "$pr_branch" >&2
         exit 2
     fi
     exit 0
@@ -314,15 +304,22 @@ refresh_repo() {
         | [ $issues[]
             | . as $num
             | select(any($prs[];
-                (.head.ref == ("fix/issue-" + ($num | tostring)))
+                (.head.ref | IN("fix/issue-\($num)", "conv-\($num)"))
                 or (((.body // "") | test(
                     "(?i)\\b(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[[:space:]]+#"
                     + ($num | tostring) + "([^0-9]|$)")))))
             | $num
           ]' "$work_dir/issues.json" "$work_dir/prs.json")"
     printf '%s' "$excluded_json" > "$work_dir/excluded.json"
-    # Dispatchable = open + auto-implement minus PR-covered, in tracker order.
-    dispatchable_json="$(jq -n 'input as $issues | $issues - input' "$work_dir/issues.json" "$work_dir/excluded.json")"
+    local held_json # merged conversions that left their issue open (#4295)
+    if ! held_json="$("${AUTOSPEC_QUEUE_BIN:-autospec}" queue reconcile --repo "$r" --json 2>/dev/null | jq -ce '
+        [ .merged_but_open[] | select(.branch == "conv-\(.issue)" and IN(.kind; "held_for_review", "partial_fix")) | .issue ]')"; then
+        printf 'WARN: could not read merged conversions of %s; finished issues may be queued again\n' "$r" >&2
+        held_json='[]'
+    fi
+    held_total=$((held_total + $(jq --argjson held "$held_json" 'map(select(IN($held[]))) | length' "$work_dir/issues.json")))
+    # Dispatchable = open + auto-implement minus PR-covered and held, in tracker order.
+    dispatchable_json="$(jq -n --argjson held "$held_json" 'input as $issues | $issues - input - $held' "$work_dir/issues.json" "$work_dir/excluded.json")"
     # `queue ready` admits only safety:reviewed issues: count those still waiting on it (#4658).
     unreviewed_total=$((unreviewed_total + $(jq -s --argjson queued "$dispatchable_json" 'add // [] | map(select(
         IN(.number; $queued[]) and all(.labels[]?; .name != "safety:reviewed"))) | length' "$issues_file")))
@@ -418,6 +415,8 @@ trap 'rm -rf -- "$work_dir"' EXIT
 if [ -n "$check_issue" ]; then
     prs_file="$work_dir/pulls.jsonl"
     fetch_pages "repos/${repos[0]}/pulls?state=open" "$prs_file"
+    fetch_pages "repos/${repos[0]}/pulls?state=closed&head=${repos[0]%%/*}:conv-${check_issue}" "$work_dir/merged.jsonl"
+    jq -c 'map(select(.merged_at != null))' "$work_dir/merged.jsonl" >> "$prs_file"
     run_check "$prs_file"
 fi
 
@@ -425,7 +424,7 @@ fi
 # set of repos, and every entry is stamped with the repo it belongs to.
 entries_file="$work_dir/entries.jsonl"
 : > "$entries_file"
-excluded_total=0 unreviewed_total=0
+excluded_total=0 unreviewed_total=0 held_total=0
 per_repo_lines=()
 for r in "${repos[@]}"; do
     refresh_repo "$r" "$entries_file"
@@ -484,6 +483,7 @@ dropped_count="$(jq -r '.dropped' <<<"$report_json")"
 # Report the delta first — what changed, then the artifact. With several repos
 # covered, one line per repo so the operator sees the coverage, not just the sum.
 printf 'excluded %s issues that already have an open PR\n' "$excluded_total"
+printf 'held %s issues whose merged work awaits a closing decision\n' "$held_total"
 if [ ${#repos[@]} -gt 1 ]; then
     for line in "${per_repo_lines[@]}"; do
         printf '%s\n' "$line"

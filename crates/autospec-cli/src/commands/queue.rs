@@ -8,8 +8,7 @@ use autospec_core::claim::{
 };
 use autospec_core::coordination::{
     dependency_numbers, parse_dependency_issue_json, parse_remote_issue_page_json,
-    parse_remote_pull_request_page_json, plan_ready_queue_with_trusted_actors, PullRequestEvidence,
-    QueueIssueView, QueuePolicy, ReadyQueueInput, ReadyQueuePlan, RemoteIssue, RemoteIssuePage,
+    plan_ready_queue_with_trusted_actors, QueueIssueView, QueuePolicy, ReadyQueueInput, ReadyQueuePlan, RemoteIssue, RemoteIssuePage,
 };
 
 use super::autonomous::gh_read::run_gh_read_with_retry;
@@ -25,12 +24,16 @@ use super::CommandFailure;
 mod accountability;
 mod capabilities;
 mod issue_writes;
+mod pull_requests;
+mod reconcile;
 pub(crate) mod zero_output_streaks;
 use accountability::{is_accountability_issue, reviewable_issue_with_recheck, RecheckScope};
 use capabilities::observe_capabilities;
 use issue_writes::{
     add_issue_label, ensure_needs_human_label, remove_issue_label, update_issue_body,
 };
+use pull_requests::pull_request_evidence;
+
 pub fn run(args: &[String]) -> Result<(), CommandFailure> {
     match args {
         [] => Err(CommandFailure::diagnostic(
@@ -42,6 +45,7 @@ pub fn run(args: &[String]) -> Result<(), CommandFailure> {
         }
         [command, rest @ ..] if command == "ready" => ready(rest),
         [command, rest @ ..] if command == "review-safety" => review_safety(rest),
+        [command, rest @ ..] if command == "reconcile" => reconcile::run(rest),
         [command, ..] => Err(CommandFailure::diagnostic(format!(
             "unknown autospec queue command: {command}"
         ))),
@@ -560,7 +564,7 @@ pub(crate) fn ready_plan_for(
         })
         .collect();
     let dependencies = load_dependencies(repo, &candidates);
-    let pull_requests = list_pull_requests(repo);
+    let pull_requests = pull_request_evidence(repo, &candidates);
     let only_issues = only_issues();
     let mut policy = QueuePolicy::new(batch_size, max_repo_workers());
     policy.only_issues = only_issues.clone();
@@ -795,62 +799,6 @@ fn load_dependency(repo: &str, number: u64) -> Option<RemoteIssue> {
     )
     .ok()?;
     parse_dependency_issue_json(&String::from_utf8_lossy(&output.stdout), number).ok()
-}
-
-fn list_pull_requests(repo: &str) -> PullRequestEvidence {
-    const PULL_REQUEST_QUERY: &str = "query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(first:100,after:$endCursor,states:OPEN){nodes{number state body statusCheckRollup{contexts(first:100){totalCount nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}} pageInfo{hasNextPage endCursor}}}}";
-    const PULL_REQUEST_FIELDS: &str = "{items:[.data.repository.pullRequests.nodes[] | {number, state:(.state // \"OPEN\"), body:(.body // \"\"), statusCheckRollup:([(.statusCheckRollup.contexts.nodes // [])[] | if .__typename == \"CheckRun\" then {name:(.name // \"\"), status:(.status // \"\"), conclusion} else {name:(.context // \"\"), status:(if (.state == \"PENDING\" or .state == \"EXPECTED\") then \"IN_PROGRESS\" else \"COMPLETED\" end), conclusion:(if (.state == \"PENDING\" or .state == \"EXPECTED\") then null else .state end)} end] + if ((.statusCheckRollup.contexts.totalCount // 0) > ((.statusCheckRollup.contexts.nodes // []) | length)) then [{name:\"incomplete check evidence\",status:\"IN_PROGRESS\",conclusion:null}] else [] end)}], page_info:{has_next_page:.data.repository.pullRequests.pageInfo.hasNextPage, end_cursor:.data.repository.pullRequests.pageInfo.endCursor}}";
-
-    let Some((owner, name)) = repo.split_once('/') else {
-        return PullRequestEvidence::Unavailable(format!(
-            "GitHub repository must use OWNER/REPO form: {repo}"
-        ));
-    };
-    if owner.is_empty() || name.is_empty() || name.contains('/') {
-        return PullRequestEvidence::Unavailable(format!(
-            "GitHub repository must use OWNER/REPO form: {repo}"
-        ));
-    }
-
-    let mut pull_requests = Vec::new();
-    let mut cursor = None;
-    loop {
-        let mut arguments = vec![
-            "api".to_string(),
-            "graphql".to_string(),
-            "-f".to_string(),
-            format!("query={PULL_REQUEST_QUERY}"),
-            "-f".to_string(),
-            format!("owner={owner}"),
-            "-f".to_string(),
-            format!("name={name}"),
-            "--jq".to_string(),
-            PULL_REQUEST_FIELDS.to_string(),
-        ];
-        if let Some(cursor) = &cursor {
-            arguments.push("-f".to_string());
-            arguments.push(format!("endCursor={cursor}"));
-        }
-        let argument_refs = arguments.iter().map(String::as_str).collect::<Vec<_>>();
-        let output = match run_gh_read_with_retry(&argument_refs, "read pull request page") {
-            Ok(output) => output,
-            Err(error) => return PullRequestEvidence::Unavailable(error.message),
-        };
-        let pull_request_page =
-            match parse_remote_pull_request_page_json(&String::from_utf8_lossy(&output.stdout)) {
-                Ok(page) => page,
-                Err(error) => {
-                    return PullRequestEvidence::Unavailable(format!(
-                        "could not parse GitHub pull request page: {error}"
-                    ));
-                }
-            };
-        pull_requests.extend(pull_request_page.pull_requests);
-        if !pull_request_page.has_next_page {
-            return PullRequestEvidence::Available(pull_requests);
-        }
-        cursor = pull_request_page.end_cursor;
-    }
 }
 
 fn run_gh(arguments: &[&str]) -> Result<Output, CommandFailure> {
@@ -1333,7 +1281,7 @@ fn json_string(value: &str) -> String {
 
 fn print_help() {
     println!(
-        "autospec queue\n\nUSAGE:\n    autospec queue ready [--repo OWNER/REPO] [--batch-size N]\n    autospec queue review-safety [--repo OWNER/REPO] [--limit N] [--issue N]\n\nCOMMANDS:\n    ready            Compute the safe, dependency-aware GitHub issue batch\n    review-safety    Write bounded Rust safety-review outcomes to GitHub issues"
+        "autospec queue\n\nUSAGE:\n    autospec queue ready [--repo OWNER/REPO] [--batch-size N]\n    autospec queue review-safety [--repo OWNER/REPO] [--limit N] [--issue N]\n    autospec queue reconcile [--repo OWNER/REPO] [--json]\n\nCOMMANDS:\n    ready            Compute the safe, dependency-aware GitHub issue batch\n    review-safety    Write bounded Rust safety-review outcomes to GitHub issues\n    reconcile        List open issues whose work a merged pull request already carries"
     );
 }
 

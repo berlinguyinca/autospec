@@ -79,7 +79,10 @@ fn has_refs_marker(text: &str, issue_number: u64, marker: &str) -> bool {
     let reference = format!("#{issue_number}");
     for line in text.lines() {
         let line = line.trim_start();
-        if line.len() < 4 || !line[..4].eq_ignore_ascii_case("refs") {
+        if !line
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("refs"))
+        {
             continue;
         }
         // "Refs" must be a whole word: a space (or end of line) follows.
@@ -126,6 +129,12 @@ pub enum TrackerDiscrepancyKind {
     /// bare `Refs` where a `Closes` was meant, indistinguishable from the
     /// #4044 defect.
     NoClosureDecision,
+    /// A merged PR left the issue open for review of its acceptance
+    /// criteria ([`HELD_FOR_REVIEW_MARKER`]), and nobody has decided yet.
+    HeldForReview,
+    /// A merged PR delivered part of the issue ([`PARTIAL_FIX_MARKER`]); the
+    /// remainder is still open.
+    PartialFix,
 }
 
 impl TrackerDiscrepancy {
@@ -138,6 +147,14 @@ impl TrackerDiscrepancy {
             ),
             TrackerDiscrepancyKind::NoClosureDecision => format!(
                 "issue #{} is open and merged PR {} references it with no closing keyword and no non-closure marker: state the decision (Closes, partial-fix, or held-for-review marker)",
+                self.issue, self.pr_branch
+            ),
+            TrackerDiscrepancyKind::HeldForReview => format!(
+                "issue #{} is open and the work of PR {} is merged: verify its acceptance criteria, then close it or file what is missing",
+                self.issue, self.pr_branch
+            ),
+            TrackerDiscrepancyKind::PartialFix => format!(
+                "issue #{} is open and PR {} merged part of it: finish or file the remainder",
                 self.issue, self.pr_branch
             ),
         }
@@ -158,6 +175,23 @@ impl TrackerDiscrepancy {
 /// Open and closed-unmerged PRs are work in progress or abandoned work,
 /// not tracker lag, and are never reported.
 pub fn reconcile_tracker(open_issues: &BTreeSet<u64>, prs: &[PrRecord]) -> Vec<TrackerDiscrepancy> {
+    let mut found = merged_but_open(open_issues, prs);
+    found.retain(|discrepancy| {
+        !matches!(
+            discrepancy.kind,
+            TrackerDiscrepancyKind::HeldForReview | TrackerDiscrepancyKind::PartialFix
+        )
+    });
+    found
+}
+
+/// Every open issue whose work a merged PR carries, whatever that PR said
+/// about closing it.
+///
+/// [`reconcile_tracker`] is silent about a stated decision not to close,
+/// because that is no defect. It is still an issue waiting for somebody, and
+/// a report that leaves it out is how finished issues pile up (#4184).
+pub fn merged_but_open(open_issues: &BTreeSet<u64>, prs: &[PrRecord]) -> Vec<TrackerDiscrepancy> {
     let mut found: Vec<TrackerDiscrepancy> = prs
         .iter()
         .filter(|pr| pr.state == PrState::Merged)
@@ -168,10 +202,10 @@ pub fn reconcile_tracker(open_issues: &BTreeSet<u64>, prs: &[PrRecord]) -> Vec<T
             }
             let kind = if closure_authorized(&pr.description, issue).is_authorized() {
                 TrackerDiscrepancyKind::DeliveredButOpen
-            } else if has_partial_fix_marker(&pr.description, issue)
-                || has_held_for_review_marker(&pr.description, issue)
-            {
-                return None;
+            } else if has_held_for_review_marker(&pr.description, issue) {
+                TrackerDiscrepancyKind::HeldForReview
+            } else if has_partial_fix_marker(&pr.description, issue) {
+                TrackerDiscrepancyKind::PartialFix
             } else {
                 TrackerDiscrepancyKind::NoClosureDecision
             };
@@ -439,5 +473,43 @@ mod tests {
             )],
         );
         assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_stated_decision_not_to_close_is_listed_as_merged_but_open() {
+        let found = merged_but_open(
+            &set(&[10, 11]),
+            &[
+                merged("conv-10", None, &held_for_review_pr_body(10, "x")),
+                merged("conv-11", None, &partial_fix_pr_body(11, "x")),
+                merged(
+                    "conv-12",
+                    None,
+                    &held_for_review_pr_body(12, "closed since"),
+                ),
+            ],
+        );
+        let kinds: Vec<_> = found
+            .iter()
+            .map(|found| (found.issue, found.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (10, TrackerDiscrepancyKind::HeldForReview),
+                (11, TrackerDiscrepancyKind::PartialFix),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_starting_with_wide_characters_is_read_and_not_sliced() {
+        // Seen in a real PR body: byte 4 falls inside the arrow.
+        let text = "7 → 30 tests\nRefs #10 (does not close it)";
+        assert!(has_partial_fix_marker(text, 10));
+        assert_eq!(
+            crate::execution::backlog::issue_number_from_trailer(text),
+            Some(10)
+        );
     }
 }

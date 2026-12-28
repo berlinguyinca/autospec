@@ -199,6 +199,17 @@ rather than selecting it optimistically.
 Usage:
 `autospec queue ready [--repo OWNER/REPO] [--batch-size N]`
 
+### `autospec queue reconcile`
+
+Read-only report of open issues whose work a merged pull request already carries.
+Text output groups them by what is left to do; `--json` prints `repo`, `open_issues` and
+`merged_but_open`, one entry per issue and pull request with `issue`, `title`,
+`pull_request`, `branch` and `kind` (`delivered`, `held_for_review`, `partial_fix`,
+`no_decision`).
+
+Usage:
+`autospec queue reconcile [--repo OWNER/REPO] [--json]`
+
 `AUTOSPEC_QUEUE_BIN` overrides the executable used by shell orchestration fixtures;
 it must expose this full Rust command, not a legacy helper script.
 
