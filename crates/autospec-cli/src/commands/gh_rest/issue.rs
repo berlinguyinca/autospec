@@ -9,7 +9,14 @@ use super::{fail, fields, output, Outcome};
 
 const LIST: Spec = Spec {
     values: &[
-        "repo|R", "state|s", "label|l", "limit|L", "search|S", "assignee|a", "author|A", "json",
+        "repo|R",
+        "state|s",
+        "label|l",
+        "limit|L",
+        "search|S",
+        "assignee|a",
+        "author|A",
+        "json",
         "jq|q",
     ],
     switches: &[],
@@ -20,7 +27,12 @@ const VIEW: Spec = Spec {
 };
 
 /// `is:` filter terms of the search API for one kind of object.
-pub(super) fn search_path(repo: &Repo, kind: &str, state: &str, parsed: &Parsed) -> Outcome<String> {
+pub(super) fn search_path(
+    repo: &Repo,
+    kind: &str,
+    state: &str,
+    parsed: &Parsed,
+) -> Outcome<String> {
     let mut query = format!("repo:{repo} is:{kind}");
     match state {
         "all" => {}
@@ -30,13 +42,21 @@ pub(super) fn search_path(repo: &Repo, kind: &str, state: &str, parsed: &Parsed)
     for label in parsed.list("label") {
         query.push_str(&format!(" label:\"{label}\""));
     }
-    for (flag, term) in [("assignee", "assignee"), ("author", "author"), ("head", "head"), ("base", "base")] {
+    for (flag, term) in [
+        ("assignee", "assignee"),
+        ("author", "author"),
+        ("head", "head"),
+        ("base", "base"),
+    ] {
         if let Some(value) = parsed.value(flag) {
             query.push_str(&format!(" {term}:{value}"));
         }
     }
     let text = parsed.value("search").unwrap_or_default();
-    Ok(format!("search/issues?q={}", encode(format!("{query} {text}").trim())))
+    Ok(format!(
+        "search/issues?q={}",
+        encode(format!("{query} {text}").trim())
+    ))
 }
 
 fn list_path(repo: &Repo, state: &str, parsed: &Parsed) -> Outcome<String> {
@@ -58,9 +78,16 @@ pub(super) fn list(api: &Api, args: &[String]) -> Outcome {
     let repo = Repo::resolve(&parsed)?;
     let (state, limit) = (parsed.value("state").unwrap_or("open"), parsed.limit()?);
     // `@me` is understood by the search API only.
-    let me = ["assignee", "author"].iter().any(|flag| parsed.value(flag) == Some("@me"));
+    let me = ["assignee", "author"]
+        .iter()
+        .any(|flag| parsed.value(flag) == Some("@me"));
     let issues = if parsed.value("search").is_some() || me {
-        api.pages(&search_path(&repo, "issue", state, &parsed)?, Some("items"), limit, |_| true)?
+        api.pages(
+            &search_path(&repo, "issue", state, &parsed)?,
+            Some("items"),
+            limit,
+            |_| true,
+        )?
     } else {
         // This endpoint also returns pull requests.
         let path = list_path(&repo, state, &parsed)?;
@@ -71,9 +98,9 @@ pub(super) fn list(api: &Api, args: &[String]) -> Outcome {
         issues.iter().try_for_each(print_row)?;
         return Ok(());
     }
-    let rows = issues.iter().map(|raw| {
-        output::select(&names, |name| fields::issue(api, &repo, raw, name))
-    });
+    let rows = issues
+        .iter()
+        .map(|raw| output::select(&names, |name| fields::issue(api, &repo, raw, name)));
     output::emit(&Value::Array(rows.collect::<Outcome<Vec<_>>>()?), &parsed)
 }
 
@@ -92,7 +119,10 @@ fn print_row(raw: &Value) -> Outcome {
 pub(super) fn print_text(raw: &Value, state: &str) -> Outcome {
     say!("title:\t{}", raw["title"].as_str().unwrap_or_default());
     say!("state:\t{state}");
-    say!("author:\t{}", raw["user"]["login"].as_str().unwrap_or_default());
+    say!(
+        "author:\t{}",
+        raw["user"]["login"].as_str().unwrap_or_default()
+    );
     say!("labels:\t{}", fields::label_names(raw));
     say!("number:\t{}\n--", raw["number"]);
     say!("{}", raw["body"].as_str().unwrap_or_default());
@@ -102,7 +132,10 @@ pub(super) fn print_text(raw: &Value, state: &str) -> Outcome {
 pub(super) fn print_comments(comments: &Value) -> Outcome {
     for comment in comments.as_array().into_iter().flatten() {
         let author = comment["author"]["login"].as_str().unwrap_or_default();
-        say!("author:\t{author}\n--\n{}\n--", comment["body"].as_str().unwrap_or_default());
+        say!(
+            "author:\t{author}\n--\n{}\n--",
+            comment["body"].as_str().unwrap_or_default()
+        );
     }
     Ok(())
 }

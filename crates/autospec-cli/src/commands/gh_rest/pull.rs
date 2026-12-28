@@ -10,8 +10,17 @@ use super::{fail, fields, output, pull_fields, Outcome};
 
 const LIST: Spec = Spec {
     values: &[
-        "repo|R", "state|s", "label|l", "limit|L", "search|S", "assignee|a", "author|A", "head|H",
-        "base|B", "json", "jq|q",
+        "repo|R",
+        "state|s",
+        "label|l",
+        "limit|L",
+        "search|S",
+        "assignee|a",
+        "author|A",
+        "head|H",
+        "base|B",
+        "json",
+        "jq|q",
     ],
     switches: &["draft|d"],
 };
@@ -26,8 +35,12 @@ const DIFF: Spec = Spec {
 
 fn is_labelled(raw: &Value, wanted: &[String]) -> bool {
     let labels = raw["labels"].as_array().into_iter().flatten();
-    let names = labels.filter_map(|label| label["name"].as_str()).collect::<Vec<_>>();
-    wanted.iter().all(|label| names.iter().any(|name| name.eq_ignore_ascii_case(label)))
+    let names = labels
+        .filter_map(|label| label["name"].as_str())
+        .collect::<Vec<_>>();
+    wanted
+        .iter()
+        .all(|label| names.iter().any(|name| name.eq_ignore_ascii_case(label)))
 }
 
 fn listed(api: &Api, repo: &Repo, state: &str, parsed: &Parsed) -> Outcome<Vec<Value>> {
@@ -56,7 +69,9 @@ fn listed(api: &Api, repo: &Repo, state: &str, parsed: &Parsed) -> Outcome<Vec<V
 fn searched(api: &Api, repo: &Repo, state: &str, parsed: &Parsed) -> Outcome<Vec<Value>> {
     let path = search_path(repo, "pr", state, parsed)?;
     let drafts = parsed.switch("draft");
-    let hits = api.pages(&path, Some("items"), parsed.limit()?, |hit| !drafts || hit["draft"] == true)?;
+    let hits = api.pages(&path, Some("items"), parsed.limit()?, |hit| {
+        !drafts || hit["draft"] == true
+    })?;
     hits.iter()
         .map(|hit| Ok(api.get(&repo.path(&format!("pulls/{}", hit["number"])))?))
         .collect()
@@ -66,7 +81,9 @@ pub(super) fn list(api: &Api, args: &[String]) -> Outcome {
     let parsed = Parsed::parse(args, &LIST)?;
     let repo = Repo::resolve(&parsed)?;
     let state = parsed.value("state").unwrap_or("open");
-    let search = ["search", "assignee", "author"].iter().any(|flag| parsed.value(flag).is_some());
+    let search = ["search", "assignee", "author"]
+        .iter()
+        .any(|flag| parsed.value(flag).is_some());
     let mut pulls = if search {
         searched(api, &repo, state, &parsed)?
     } else {
@@ -82,9 +99,9 @@ pub(super) fn list(api: &Api, args: &[String]) -> Outcome {
             *pull = api.get(&repo.path(&format!("pulls/{}", pull["number"])))?;
         }
     }
-    let rows = pulls.iter().map(|raw| {
-        output::select(&names, |name| pull_fields::pull(api, &repo, raw, name))
-    });
+    let rows = pulls
+        .iter()
+        .map(|raw| output::select(&names, |name| pull_fields::pull(api, &repo, raw, name)));
     output::emit(&Value::Array(rows.collect::<Outcome<Vec<_>>>()?), &parsed)
 }
 
@@ -134,7 +151,11 @@ pub(super) fn diff(api: &Api, args: &[String]) -> Outcome {
         }
         return Ok(());
     }
-    let kind = if parsed.switch("patch") { "patch" } else { "diff" };
+    let kind = if parsed.switch("patch") {
+        "patch"
+    } else {
+        "diff"
+    };
     output::write(&api.text(&path, &format!("application/vnd.github.{kind}"))?)?;
     Ok(())
 }

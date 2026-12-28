@@ -28,7 +28,9 @@ pub(super) fn select(
 pub(super) fn write(text: &str) -> Outcome {
     const CLOSED_PIPE: i32 = 141;
     let mut stdout = std::io::stdout().lock();
-    let written = stdout.write_all(text.as_bytes()).and_then(|()| stdout.flush());
+    let written = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush());
     written.map_err(|error| match error.kind() {
         std::io::ErrorKind::BrokenPipe => CommandFailure::status(String::new(), CLOSED_PIPE),
         _ => CommandFailure::status(format!("cannot write the output: {error}"), 1),
@@ -62,5 +64,7 @@ fn filter(value: &Value, expression: &str) -> Outcome {
     if status.success() {
         return Ok(());
     }
-    fail(format!("failed to evaluate the jq expression: {expression}"))
+    fail(format!(
+        "failed to evaluate the jq expression: {expression}"
+    ))
 }

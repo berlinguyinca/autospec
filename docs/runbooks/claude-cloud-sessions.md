@@ -39,8 +39,9 @@ supported is an error, and an unsupported flag is reported before any request is
 Merging is off by default, also for a merge sent with `gh api`. A run stops at an open pull
 request. The operator turns merging on with `AUTOSPEC_GH_MERGE=1` in the environment of the
 session. An agent must not set it. A merge is always pinned to a commit: the one the caller
-names, or else the head read just before. The guarded-merge script and its review quorum apply
-as before.
+names, or else the head read just before. It is also refused while GitHub calls the
+pull request blocked, behind or conflicting, unless the caller passes the admin flag. The
+guarded-merge script and its review quorum apply as before.
 
 The switch stops a run from merging by habit. It is not a security boundary: a process that
 calls the real `gh` by its full path goes around it. Use branch protection for that.
@@ -51,3 +52,6 @@ These parts call GraphQL directly, so they fail in a cloud session:
 
 - the autonomous conductor (`autospec autonomous`, `/autospec-autonomous`)
 - GitHub Projects (`autospec project`, `autospec portfolio`)
+
+`scripts/groom-reconcile.sh` needs the field `closedByPullRequestsReferences`, which REST does not
+offer. It treats every record as unresolved there, so run it on another machine.

@@ -33,6 +33,7 @@ mod repo;
 
 use super::CommandFailure;
 use api::Api;
+use issue_write::Kind;
 
 type Outcome<T = ()> = Result<T, CommandFailure>;
 
@@ -54,8 +55,9 @@ pub fn run(args: &[String]) -> Outcome {
         (Some("issue"), Some("list")) => issue::list(&api, rest),
         (Some("issue"), Some("view")) => issue::view(&api, rest),
         (Some("issue"), Some("create")) => issue_write::create(&api, rest),
-        (Some("issue"), Some("edit")) => issue_write::edit(&api, rest),
-        (Some("issue" | "pr"), Some("comment")) => issue_write::comment(&api, rest),
+        (Some("issue"), Some("edit")) => issue_write::edit(&api, Kind::Issue, rest),
+        (Some("issue"), Some("comment")) => issue_write::comment(&api, Kind::Issue, rest),
+        (Some("pr"), Some("comment")) => issue_write::comment(&api, Kind::Pull, rest),
         (Some("issue"), Some("close")) => issue_write::close(&api, rest),
         (Some("issue" | "pr"), Some("reopen")) => issue_write::reopen(&api, rest),
         (Some("pr"), Some("list")) => pull::list(&api, rest),
@@ -63,7 +65,7 @@ pub fn run(args: &[String]) -> Outcome {
         (Some("pr"), Some("diff")) => pull::diff(&api, rest),
         (Some("pr"), Some("checks")) => checks::checks(&api, rest),
         (Some("pr"), Some("create")) => pull_write::create(&api, rest),
-        (Some("pr"), Some("edit")) => issue_write::edit(&api, rest),
+        (Some("pr"), Some("edit")) => issue_write::edit(&api, Kind::Pull, rest),
         (Some("pr"), Some("close")) => pull_write::close(&api, rest),
         (Some("pr"), Some("ready")) => pull_write::ready(&api, rest),
         (Some("pr"), Some("update-branch")) => pull_write::update_branch(&api, rest),

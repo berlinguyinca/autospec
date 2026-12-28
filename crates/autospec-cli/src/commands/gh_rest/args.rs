@@ -15,7 +15,11 @@ pub(super) struct Parsed {
     switches: Vec<&'static str>,
 }
 
-fn find(names: &'static [&'static str], long: Option<&str>, short: Option<char>) -> Option<&'static str> {
+fn find(
+    names: &'static [&'static str],
+    long: Option<&str>,
+    short: Option<char>,
+) -> Option<&'static str> {
     names.iter().find_map(|name| {
         let (full, letter) = name.split_once('|').unwrap_or((name, ""));
         let hit = long == Some(full) || (short.is_some() && letter.chars().next() == short);
@@ -53,7 +57,9 @@ impl Parsed {
             }
             let (long, short, attached) = split_flag(word);
             if let Some(name) = find(spec.values, long, short) {
-                let Some(value) = attached.map(str::to_owned).or_else(|| words.next().cloned())
+                let Some(value) = attached
+                    .map(str::to_owned)
+                    .or_else(|| words.next().cloned())
                 else {
                     return fail(format!("flag needs an argument: {word}"));
                 };
@@ -73,7 +79,8 @@ impl Parsed {
 
     pub(super) fn value(&self, name: &str) -> Option<&str> {
         let mut hits = self.values.iter().rev();
-        hits.find(|(key, _)| *key == name).map(|(_, value)| value.as_str())
+        hits.find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
     }
 
     /// Every value of a repeatable, comma-separated flag.
@@ -110,13 +117,17 @@ mod tests {
     };
 
     fn parse(words: &[&str]) -> Outcome<Parsed> {
-        let owned = words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        let owned = words
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>();
         Parsed::parse(&owned, &SPEC)
     }
 
     #[test]
     fn accepts_every_spelling_gh_accepts() {
-        let parsed = parse(&["7", "--label", "a, b", "-lc", "--limit=5", "-d", "--", "-x"]).unwrap();
+        let parsed =
+            parse(&["7", "--label", "a, b", "-lc", "--limit=5", "-d", "--", "-x"]).unwrap();
         assert_eq!(parsed.list("label"), ["a", "b", "c"]);
         assert_eq!(parsed.limit().unwrap(), 5);
         assert!(parsed.switch("draft"));

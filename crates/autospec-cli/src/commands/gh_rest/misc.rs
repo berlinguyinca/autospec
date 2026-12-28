@@ -31,12 +31,19 @@ pub(super) fn label_list(api: &Api, args: &[String]) -> Outcome {
     let labels = api.pages(&repo.path("labels"), None, parsed.limit()?, matches)?;
     let names = parsed.list("json");
     if !names.is_empty() {
-        let rows = labels.iter().map(|raw| output::select(&names, |name| Ok(label_field(raw, name))));
+        let rows = labels
+            .iter()
+            .map(|raw| output::select(&names, |name| Ok(label_field(raw, name))));
         return output::emit(&Value::Array(rows.collect::<Outcome<Vec<_>>>()?), &parsed);
     }
     for label in &labels {
         let text = |key: &str| label[key].as_str().unwrap_or_default();
-        say!("{}\t{}\t#{}", text("name"), text("description"), text("color"));
+        say!(
+            "{}\t{}\t#{}",
+            text("name"),
+            text("description"),
+            text("color")
+        );
     }
     Ok(())
 }
@@ -118,7 +125,10 @@ pub(super) fn repo_view(api: &Api, args: &[String]) -> Outcome {
         return output::emit(&object, &parsed);
     }
     say!("name:\t{repo}");
-    say!("description:\t{}", raw["description"].as_str().unwrap_or_default());
+    say!(
+        "description:\t{}",
+        raw["description"].as_str().unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -126,9 +136,15 @@ pub(super) fn repo_view(api: &Api, args: &[String]) -> Outcome {
 pub(super) fn auth_status(api: &Api) -> Outcome {
     match api.get("user") {
         Ok(user) => {
-            say!("github.com\n  - Logged in to github.com account {} (REST API only)", string(&user, "login")?);
+            say!(
+                "github.com\n  - Logged in to github.com account {} (REST API only)",
+                string(&user, "login")?
+            );
             Ok(())
         }
-        Err(error) => fail(format!("You are not logged into any GitHub hosts. {}", error.message)),
+        Err(error) => fail(format!(
+            "You are not logged into any GitHub hosts. {}",
+            error.message
+        )),
     }
 }

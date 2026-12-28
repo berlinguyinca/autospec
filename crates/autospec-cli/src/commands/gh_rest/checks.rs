@@ -34,9 +34,23 @@ fn status(raw: &Value) -> Value {
 
 pub(super) fn rollup(api: &Api, repo: &Repo, sha: &Value) -> Outcome<Value> {
     let commit = repo.path(&format!("commits/{}", sha.as_str().unwrap_or_default()));
-    let runs = api.pages(&format!("{commit}/check-runs"), Some("check_runs"), usize::MAX, |_| true)?;
-    let statuses = api.pages(&format!("{commit}/status"), Some("statuses"), usize::MAX, |_| true)?;
-    Ok(runs.iter().map(run).chain(statuses.iter().map(status)).collect())
+    let runs = api.pages(
+        &format!("{commit}/check-runs"),
+        Some("check_runs"),
+        usize::MAX,
+        |_| true,
+    )?;
+    let statuses = api.pages(
+        &format!("{commit}/status"),
+        Some("statuses"),
+        usize::MAX,
+        |_| true,
+    )?;
+    Ok(runs
+        .iter()
+        .map(run)
+        .chain(statuses.iter().map(status))
+        .collect())
 }
 
 fn bucket(state: &str) -> &'static str {
@@ -44,7 +58,9 @@ fn bucket(state: &str) -> &'static str {
         "SUCCESS" => "pass",
         "SKIPPED" | "NEUTRAL" => "skipping",
         "CANCELLED" => "cancel",
-        "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => "fail",
+        "ERROR" | "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
+            "fail"
+        }
         _ => "pending",
     }
 }
@@ -67,14 +83,32 @@ fn row(entry: &Value) -> Value {
     })
 }
 
+/// Drop a cancelled run that a later run of the same name replaced. Other repeats stay: two
+/// workflows can use one name, and a pass of one must not hide a failure of the other.
+fn without_replaced(rows: Vec<Value>) -> Vec<Value> {
+    let replaced = |row: &Value| {
+        row["bucket"] == "cancel"
+            && rows.iter().any(|other| {
+                other["name"] == row["name"]
+                    && other["startedAt"].as_str() > row["startedAt"].as_str()
+            })
+    };
+    rows.iter().filter(|row| !replaced(row)).cloned().collect()
+}
+
 /// Names that branch protection or a ruleset requires on the base branch.
 fn required(api: &Api, repo: &Repo, base: &str) -> Outcome<Vec<Value>> {
     let branch = api.get(&repo.path(&format!("branches/{}", encode(base))))?;
     let contexts = &branch["protection"]["required_status_checks"]["contexts"];
     let mut names = contexts.as_array().cloned().unwrap_or_default();
     let rules = repo.path(&format!("rules/branches/{}", encode(base)));
-    for rule in api.pages(&rules, None, usize::MAX, |rule| rule["type"] == "required_status_checks")? {
-        let checks = rule["parameters"]["required_status_checks"].as_array().into_iter().flatten();
+    for rule in api.pages(&rules, None, usize::MAX, |rule| {
+        rule["type"] == "required_status_checks"
+    })? {
+        let checks = rule["parameters"]["required_status_checks"]
+            .as_array()
+            .into_iter()
+            .flatten();
         names.extend(checks.map(|check| check["context"].clone()));
     }
     Ok(names)
@@ -84,12 +118,20 @@ fn rows(api: &Api, repo: &Repo, number: u64, only_required: bool) -> Outcome<Vec
     let pull = api.get(&repo.path(&format!("pulls/{number}")))?;
     let head = pull["head"]["ref"].as_str().unwrap_or_default();
     let entries = rollup(api, repo, &pull["head"]["sha"])?;
-    let mut rows = entries.as_array().into_iter().flatten().map(row).collect::<Vec<_>>();
+    let mut rows = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(row)
+        .collect::<Vec<_>>();
+    rows = without_replaced(rows);
     if only_required && !rows.is_empty() {
         let names = required(api, repo, pull["base"]["ref"].as_str().unwrap_or_default())?;
         rows.retain(|row| names.contains(&row["name"]));
         if rows.is_empty() {
-            return fail(format!("no required checks reported on the '{head}' branch"));
+            return fail(format!(
+                "no required checks reported on the '{head}' branch"
+            ));
         }
     }
     if rows.is_empty() {
@@ -134,12 +176,20 @@ pub(super) fn checks(api: &Api, args: &[String]) -> Outcome {
     }
     let names = parsed.list("json");
     if !names.is_empty() {
-        let picked = rows.iter().map(|row| output::select(&names, |name| Ok(row.get(name).cloned())));
+        let picked = rows
+            .iter()
+            .map(|row| output::select(&names, |name| Ok(row.get(name).cloned())));
         return output::emit(&Value::Array(picked.collect::<Outcome<Vec<_>>>()?), &parsed);
     }
     for row in &rows {
         let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
-        say!("{}\t{}\t0\t{}\t{}", text("name"), text("bucket"), text("link"), text("description"));
+        say!(
+            "{}\t{}\t0\t{}\t{}",
+            text("name"),
+            text("bucket"),
+            text("link"),
+            text("description")
+        );
     }
     verdict(&rows)
 }
@@ -147,6 +197,16 @@ pub(super) fn checks(api: &Api, args: &[String]) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_cancelled_run_no_longer_counts() {
+        let row = |bucket: &str, at: &str| json!({"name": "a", "bucket": bucket, "startedAt": at});
+        let left = without_replaced(vec![row("cancel", "2026-01-01"), row("pass", "2026-01-02")]);
+        assert_eq!(left, [row("pass", "2026-01-02")]);
+        assert_eq!(without_replaced(vec![row("cancel", "2026-01-01")]).len(), 1);
+        let failed = without_replaced(vec![row("fail", "2026-01-01"), row("pass", "2026-01-02")]);
+        assert!(has(&failed, "fail"));
+    }
 
     #[test]
     fn only_success_and_skipped_count_as_done() {

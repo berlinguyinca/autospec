@@ -429,3 +429,50 @@ fn an_existing_label_changes_only_with_force() {
         world.log()
     );
 }
+
+#[test]
+fn an_empty_or_missing_number_never_selects_a_pull_request() {
+    // GitHub ignores the filter `head=acme:` and answers with any open pull request.
+    let any = format!("[{PULL}]");
+    let world = with_pull()
+        .on(
+            "GET repos/acme/app/pulls?state=all&head=acme:&per_page=100&page=1",
+            &any,
+        )
+        .on(
+            "GET repos/acme/app/pulls?state=all&head=acme:gone&per_page=100&page=1",
+            &any,
+        );
+    for command in ["view", "close", "ready", "checks", "comment", "edit"] {
+        let mut args = vec!["pr", command, ""];
+        if command == "comment" {
+            args.extend(["--body", "x"]);
+        }
+        refused(&world.gh(&args), "is empty");
+    }
+    refused(
+        &world.gh(&["pr", "close", "gone"]),
+        "no pull requests found",
+    );
+    refused(
+        &world.gh(&["pr", "view", "-R", "acme/app"]),
+        "argument required",
+    );
+    refused(
+        &world.gh(&["issue", "comment", "--body", "x"]),
+        "accepts 1 arg",
+    );
+    refused(
+        &world.gh(&["issue", "comment", "", "--body", "x"]),
+        "invalid issue",
+    );
+    refused(
+        &world.gh(&["issue", "edit", "--title", "x"]),
+        "requires at least 1 arg",
+    );
+    assert!(
+        world.log().lines().all(|line| line.starts_with("GET")),
+        "{}",
+        world.log()
+    );
+}

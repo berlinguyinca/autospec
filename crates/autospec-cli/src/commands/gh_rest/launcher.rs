@@ -20,7 +20,9 @@ pub(super) fn is_launcher(path: &Path) -> bool {
 
 /// The stable link of an installed suite, so the launcher survives updates; else this binary.
 fn program() -> Outcome<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
     let installed = home.join(".autospec/bin/autospec");
     if installed.is_file() {
         return Ok(installed);
@@ -36,12 +38,16 @@ pub(super) fn install(args: &[String]) -> Outcome {
     };
     let target = dir.join("gh");
     if target.symlink_metadata().is_ok() && !is_launcher(&target) {
-        return fail(format!("{} is another program; choose another --dir", target.display()));
+        return fail(format!(
+            "{} is another program; choose another --dir",
+            target.display()
+        ));
     }
     let program = program()?.display().to_string().replace('\'', r"'\''");
     let script = format!("#!/bin/sh\n{MARK}\nexec '{program}' gh-rest \"$@\"\n");
-    write(&dir, &target, &script)
-        .map_err(|error| CommandFailure::status(format!("cannot write {}: {error}", target.display()), 1))?;
+    write(&dir, &target, &script).map_err(|error| {
+        CommandFailure::status(format!("cannot write {}: {error}", target.display()), 1)
+    })?;
     say!("installed {}", target.display());
     Ok(())
 }

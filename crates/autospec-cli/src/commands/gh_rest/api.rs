@@ -48,7 +48,10 @@ impl Api {
             .find(|candidate| candidate.is_file() && !launcher::is_launcher(candidate));
         match found {
             Some(gh) => Ok(Self { gh }),
-            None => Err(CommandFailure::status("gh-rest: no real gh found on PATH", 127)),
+            None => Err(CommandFailure::status(
+                "gh-rest: no real gh found on PATH",
+                127,
+            )),
         }
     }
 
@@ -131,7 +134,11 @@ impl Api {
 fn run(gh: &Path, args: &[&str], body: Option<&Value>) -> std::io::Result<std::process::Output> {
     let mut child = Command::new(gh)
         .args(args)
-        .stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

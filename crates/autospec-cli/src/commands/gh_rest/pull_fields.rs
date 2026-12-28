@@ -8,7 +8,12 @@ use super::{checks, fields, Outcome};
 
 /// Fields that only the single pull request endpoint answers, not the list.
 const DETAIL: &[&str] = &[
-    "additions", "deletions", "changedFiles", "mergeable", "mergeStateStatus", "mergedBy",
+    "additions",
+    "deletions",
+    "changedFiles",
+    "mergeable",
+    "mergeStateStatus",
+    "mergedBy",
 ];
 
 pub(super) fn needs_detail(names: &[String]) -> bool {
@@ -58,9 +63,10 @@ fn branch(raw: &Value, name: &str) -> Option<Value> {
 
 fn related(api: &Api, repo: &Repo, raw: &Value, name: &str) -> Outcome<Option<Value>> {
     let (tail, map): (&str, fn(&Value) -> Value) = match name {
-        "files" => ("files", |file| {
-            json!({"path": file["filename"], "additions": file["additions"], "deletions": file["deletions"]})
-        }),
+        "files" => (
+            "files",
+            |file| json!({"path": file["filename"], "additions": file["additions"], "deletions": file["deletions"]}),
+        ),
         "commits" => ("commits", |entry| {
             let message = entry["commit"]["message"].as_str().unwrap_or_default();
             let (headline, body) = message.split_once('\n').unwrap_or((message, ""));
@@ -105,10 +111,16 @@ pub(super) fn pull(api: &Api, repo: &Repo, raw: &Value, name: &str) -> Outcome<O
 fn closing_target(repo: &Repo, word: &str) -> Option<(Repo, u64)> {
     let word = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
     if let Some((prefix, number)) = word.split_once('#') {
-        let named = if prefix.is_empty() { Some(repo.clone()) } else { Repo::parse(prefix) };
+        let named = if prefix.is_empty() {
+            Some(repo.clone())
+        } else {
+            Repo::parse(prefix)
+        };
         return Some((named?, number.parse().ok()?));
     }
-    let (address, number) = word.strip_prefix("https://github.com/")?.split_once("/issues/")?;
+    let (address, number) = word
+        .strip_prefix("https://github.com/")?
+        .split_once("/issues/")?;
     Some((Repo::parse(address)?, number.parse().ok()?))
 }
 
@@ -146,7 +158,8 @@ mod tests {
     #[test]
     fn finds_linked_issues_as_github_does() {
         let repo = Repo::parse("acme/app").unwrap();
-        let body = "Closes #12.\n- fixes: other/lib#3, Resolves https://github.com/acme/app/issues/9\n\
+        let body =
+            "Closes #12.\n- fixes: other/lib#3, Resolves https://github.com/acme/app/issues/9\n\
                     closes #12\nSee #44, discloses #5 and fix the bug";
         let numbers = closing(&repo, body);
         let numbers = numbers.as_array().unwrap().iter();
@@ -156,8 +169,17 @@ mod tests {
 
     #[test]
     fn a_closed_pull_request_is_merged_only_with_a_merge_time() {
-        assert_eq!(state(&json!({"state": "closed", "merged_at": "2026-01-01"})), "MERGED");
-        assert_eq!(state(&json!({"state": "closed", "merged_at": null})), "CLOSED");
-        assert_eq!(merge_commit(&json!({"merged_at": null, "merge_commit_sha": "a"})), Value::Null);
+        assert_eq!(
+            state(&json!({"state": "closed", "merged_at": "2026-01-01"})),
+            "MERGED"
+        );
+        assert_eq!(
+            state(&json!({"state": "closed", "merged_at": null})),
+            "CLOSED"
+        );
+        assert_eq!(
+            merge_commit(&json!({"merged_at": null, "merge_commit_sha": "a"})),
+            Value::Null
+        );
     }
 }

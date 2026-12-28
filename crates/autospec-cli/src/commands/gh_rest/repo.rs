@@ -41,7 +41,11 @@ impl Repo {
 
     pub(super) fn resolve(parsed: &Parsed) -> Outcome<Self> {
         let named = parsed.value("repo").map(str::to_owned);
-        let named = named.or_else(|| std::env::var("GH_REPO").ok().filter(|name| !name.is_empty()));
+        let named = named.or_else(|| {
+            std::env::var("GH_REPO")
+                .ok()
+                .filter(|name| !name.is_empty())
+        });
         let Some(text) = named.or_else(|| git(&["remote", "get-url", "origin"])) else {
             return fail("gh-rest: no repository; use --repo OWNER/NAME");
         };
@@ -66,7 +70,10 @@ fn number(text: &str) -> Option<(Option<Repo>, u64)> {
     let [owner, name, "issues" | "pull", number, ..] = parts.as_slice() else {
         return None;
     };
-    Some((Repo::parse(&format!("{owner}/{name}")), number.parse().ok()?))
+    Some((
+        Repo::parse(&format!("{owner}/{name}")),
+        number.parse().ok()?,
+    ))
 }
 
 pub(super) fn target(parsed: &Parsed, text: &str) -> Outcome<(Repo, u64)> {
@@ -74,6 +81,14 @@ pub(super) fn target(parsed: &Parsed, text: &str) -> Outcome<(Repo, u64)> {
         Some((Some(repo), number)) => Ok((repo, number)),
         Some((None, number)) => Ok((Repo::resolve(parsed)?, number)),
         None => fail(format!("invalid issue or pull request: {text}")),
+    }
+}
+
+/// An issue is always named; only a pull request can be found through the current branch.
+pub(super) fn issue_target(parsed: &Parsed) -> Outcome<(Repo, u64)> {
+    match parsed.positional.as_slice() {
+        [text] => target(parsed, text),
+        _ => fail("accepts 1 arg(s): an issue number or address"),
     }
 }
 
@@ -87,15 +102,32 @@ pub(super) fn current_branch() -> Outcome<String> {
 /// A pull request given as number, address or branch; without one, that of the current branch.
 pub(super) fn pull_target(api: &Api, parsed: &Parsed) -> Outcome<(Repo, u64)> {
     let named = parsed.positional.first().cloned();
+    // An empty shell variable must never select "some" pull request.
+    if named.as_deref().is_some_and(|name| name.trim().is_empty()) {
+        return fail("the pull request number is empty");
+    }
+    if named.is_none() && parsed.value("repo").is_some() {
+        return fail("argument required when using the --repo flag");
+    }
     if let Some(found) = named.as_deref().and_then(number) {
         return Ok((found.0.map_or_else(|| Repo::resolve(parsed), Ok)?, found.1));
     }
     let branch = named.map_or_else(current_branch, Ok)?;
     let repo = Repo::resolve(parsed)?;
-    let path = repo.path(&format!("pulls?state=all&head={}", head_filter(&repo, &branch)));
-    let pulls = api.pages(&path, None, usize::MAX, |_| true)?;
+    let path = repo.path(&format!(
+        "pulls?state=all&head={}",
+        head_filter(&repo, &branch)
+    ));
+    // GitHub ignores a filter it cannot read, so check that the answer is for this branch.
+    let wanted = branch.rsplit(':').next().unwrap_or(&branch);
+    let pulls = api.pages(&path, None, usize::MAX, |pull| {
+        pull["head"]["ref"] == wanted
+    })?;
     let open = pulls.iter().find(|pull| pull["state"] == "open");
-    match open.or(pulls.first()).and_then(|pull| pull["number"].as_u64()) {
+    match open
+        .or(pulls.first())
+        .and_then(|pull| pull["number"].as_u64())
+    {
         Some(number) => Ok((repo, number)),
         None => fail(format!("no pull requests found for branch \"{branch}\"")),
     }

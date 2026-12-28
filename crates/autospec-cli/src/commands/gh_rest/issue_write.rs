@@ -5,17 +5,31 @@ use serde_json::{json, Map, Value};
 use super::api::{encode, string, Api};
 use super::args::{Parsed, Spec};
 use super::body::body;
-use super::repo::{pull_target, target, Repo};
+use super::repo::{issue_target, pull_target, target, Repo};
 use super::{fail, Outcome};
 
 const CREATE: Spec = Spec {
-    values: &["repo|R", "title|t", "body|b", "body-file|F", "label|l", "assignee|a"],
+    values: &[
+        "repo|R",
+        "title|t",
+        "body|b",
+        "body-file|F",
+        "label|l",
+        "assignee|a",
+    ],
     switches: &[],
 };
 const EDIT: Spec = Spec {
     values: &[
-        "repo|R", "title|t", "body|b", "body-file|F", "add-label", "remove-label", "add-assignee",
-        "remove-assignee", "base|B",
+        "repo|R",
+        "title|t",
+        "body|b",
+        "body-file|F",
+        "add-label",
+        "remove-label",
+        "add-assignee",
+        "remove-assignee",
+        "base|B",
     ],
     switches: &[],
 };
@@ -96,18 +110,31 @@ fn edit_assignees(api: &Api, issue: &str, parsed: &Parsed) -> Outcome {
     for (flag, method) in [("add-assignee", "POST"), ("remove-assignee", "DELETE")] {
         let names = logins(api, parsed.list(flag))?;
         if !names.is_empty() {
-            api.send(method, &format!("{issue}/assignees"), &json!({"assignees": names}))?;
+            api.send(
+                method,
+                &format!("{issue}/assignees"),
+                &json!({"assignees": names}),
+            )?;
         }
     }
     Ok(())
 }
 
+/// Which of the two command groups was called; they find their target differently.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Issue,
+    Pull,
+}
+
 /// `gh issue edit` and `gh pr edit`.
-pub(super) fn edit(api: &Api, args: &[String]) -> Outcome {
+pub(super) fn edit(api: &Api, kind: Kind, args: &[String]) -> Outcome {
     let parsed = Parsed::parse(args, &EDIT)?;
     let changes = changed_text(&parsed)?;
-    let targets = if parsed.positional.is_empty() {
+    let targets = if kind == Kind::Pull {
         vec![pull_target(api, &parsed)?]
+    } else if parsed.positional.is_empty() {
+        return fail("requires at least 1 arg(s): an issue number or address");
     } else {
         let targets = parsed.positional.iter().map(|text| target(&parsed, text));
         targets.collect::<Outcome<Vec<_>>>()?
@@ -116,7 +143,11 @@ pub(super) fn edit(api: &Api, args: &[String]) -> Outcome {
         require_labels(api, &repo, &parsed.list("add-label"))?;
         let issue = repo.path(&format!("issues/{number}"));
         if let Some(base) = parsed.value("base") {
-            api.send("PATCH", &repo.path(&format!("pulls/{number}")), &json!({"base": base}))?;
+            api.send(
+                "PATCH",
+                &repo.path(&format!("pulls/{number}")),
+                &json!({"base": base}),
+            )?;
         }
         edit_labels(api, &issue, &parsed)?;
         edit_assignees(api, &issue, &parsed)?;
@@ -133,22 +164,30 @@ pub(super) fn edit(api: &Api, args: &[String]) -> Outcome {
 fn own_last_comment(api: &Api, repo: &Repo, number: u64) -> Outcome<Option<u64>> {
     let login = string(&api.get("user")?, "login")?;
     let path = repo.path(&format!("issues/{number}/comments"));
-    let mine = api.pages(&path, None, usize::MAX, |entry| entry["user"]["login"] == login.as_str())?;
+    let mine = api.pages(&path, None, usize::MAX, |entry| {
+        entry["user"]["login"] == login.as_str()
+    })?;
     Ok(mine.last().and_then(|entry| entry["id"].as_u64()))
 }
 
 /// `gh issue comment` and `gh pr comment`.
-pub(super) fn comment(api: &Api, args: &[String]) -> Outcome {
+pub(super) fn comment(api: &Api, kind: Kind, args: &[String]) -> Outcome {
     let parsed = Parsed::parse(args, &COMMENT)?;
     let Some(body) = body(&parsed)? else {
         return fail("`--body` or `--body-file` required when not running interactively");
     };
-    let (repo, number) = pull_target(api, &parsed)?;
+    let (repo, number) = match kind {
+        Kind::Issue => issue_target(&parsed)?,
+        Kind::Pull => pull_target(api, &parsed)?,
+    };
     let request = json!({"body": body});
     if parsed.switch("edit-last") {
         if let Some(id) = own_last_comment(api, &repo, number)? {
             let path = repo.path(&format!("issues/comments/{id}"));
-            say!("{}", string(&api.send("PATCH", &path, &request)?, "html_url")?);
+            say!(
+                "{}",
+                string(&api.send("PATCH", &path, &request)?, "html_url")?
+            );
             return Ok(());
         }
         if !parsed.switch("create-if-none") {
@@ -156,7 +195,10 @@ pub(super) fn comment(api: &Api, args: &[String]) -> Outcome {
         }
     }
     let path = repo.path(&format!("issues/{number}/comments"));
-    say!("{}", string(&api.send("POST", &path, &request)?, "html_url")?);
+    say!(
+        "{}",
+        string(&api.send("POST", &path, &request)?, "html_url")?
+    );
     Ok(())
 }
 
@@ -184,7 +226,11 @@ fn set_state(api: &Api, parsed: &Parsed, request: &Value) -> Outcome {
     let (repo, number) = target(parsed, text)?;
     let issue = repo.path(&format!("issues/{number}"));
     if let Some(comment) = parsed.value("comment") {
-        api.send("POST", &format!("{issue}/comments"), &json!({"body": comment}))?;
+        api.send(
+            "POST",
+            &format!("{issue}/comments"),
+            &json!({"body": comment}),
+        )?;
     }
     api.send("PATCH", &issue, request)?;
     Ok(())
