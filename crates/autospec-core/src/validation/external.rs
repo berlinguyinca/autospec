@@ -10,6 +10,7 @@ use super::command::{
 use super::results::{output_digest, CheckResult};
 
 mod bats_registration_baseline;
+mod direct_scripts;
 
 use bats_registration_baseline::BATS_REGISTRATION_BASELINE;
 
@@ -318,41 +319,11 @@ impl ExternalCheck {
             Self::TokenBaselineFresh => run_token_baseline_fresh(id, required, root),
             Self::ArchitectureFitnessEngine => run_architecture_fitness_engine(id, required, root),
             Self::Phase4TestSuites => run_phase4_test_suites(id, required, root),
-            Self::ValidationMatrixSmoke => run_validation_matrix_smoke(id, required, root),
+            Self::ValidationMatrixSmoke => direct_scripts::matrix_smoke(id, required, root),
             Self::ShellLint => run_shell_lint(id, required, root),
-            Self::InitiativeContract => run_initiative_contract(id, required, root),
+            Self::InitiativeContract => direct_scripts::initiative_contract(id, required, root),
         }
     }
-}
-// The Initiative layer's vocabulary — roles, task states, coverage states,
-// repository capabilities, CLI subcommands, registry paths — is repeated across
-// the core module, the CLI, the JSON schema, and the design document. The script
-// fails when any of the four drifts from the others; without it the drift is
-// silent, because each copy is independently valid.
-fn run_initiative_contract(id: &str, required: bool, root: &Path) -> CheckResult {
-    const SCRIPT: &str = "scripts/autospec-initiative-contract.sh";
-    if !root.join(SCRIPT).is_file() {
-        return failure(id, required, &format!("{SCRIPT}: required file missing"));
-    }
-    run_commands(
-        id,
-        required,
-        root,
-        [ToolCommand::new("bash", [SCRIPT])
-            .expect("the initiative contract gate is a direct script invocation")],
-    )
-}
-
-fn run_validation_matrix_smoke(id: &str, required: bool, root: &Path) -> CheckResult {
-    run_commands(
-        id,
-        required,
-        root,
-        [
-            ToolCommand::new("bash", ["tests/smoke/validation-matrix.sh"])
-                .expect("validation-matrix smoke is a direct script invocation"),
-        ],
-    )
 }
 fn run_bash_syntax(id: &str, required: bool, root: &Path) -> CheckResult {
     let mut targets = Vec::new();

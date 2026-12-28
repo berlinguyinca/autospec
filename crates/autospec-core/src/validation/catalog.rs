@@ -1,9 +1,11 @@
 mod catalog_ids;
+mod structural_check;
 
 use std::collections::BTreeSet;
 
 use super::command::ToolCommand;
 use super::external::ExternalCheck;
+pub use structural_check::StructuralCheck;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationCheck {
@@ -499,72 +501,6 @@ pub enum CheckOwner {
     RustNative(StructuralCheck),
     External(ToolCommand),
     ExternalBatch(ExternalCheck),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StructuralCheck {
-    TrioLockstep,
-    DuoLockstep,
-    RequiredTrioFiles,
-    FlagSentinelDocs,
-    SubagentModelTier,
-    HarnessDetection,
-    MonitorBatchExit,
-    AgentsMdSubagentSection,
-    AgentsMdSubagentMatrix,
-    AutospecListenFiles,
-    ExamplesDirectory,
-    GovernanceHeadings,
-    StlDesignGuardrails,
-    ExistingSpecMode,
-    DocsAmendmentPresence,
-    AutospecReviewSkill,
-    AutospecReviewTierADirectives,
-    AutospecRunPrioritySortLockstep,
-    AutospecRunRegressionReviewLockstep,
-    Phase1BoundedContext,
-    FleetGuiSubcommandLockstep,
-    AgentsMdGitHygiene,
-    PaletteSingleSource,
-    MermaidDocumentation,
-    QaDocumentationGate,
-    AutospecHarmonize,
-    AutospecAutonomousSkill,
-    AutospecExploreUserspaceRoster,
-    AutospecExploreParallelValidation,
-    AutospecAutonomousTier4Discovery,
-    TeamPersonalitySelection,
-    TeamPersonalityIssueTemplate,
-    TeamPersonalityPhase4AndDocs,
-    TeamPersonality,
-    AutospecReleaseContract,
-    QaVerdictContract,
-    BruteForceRuleIds,
-    CloseoutContract,
-    Phase4GuardianBlockLockstep,
-    Phase4IssueStartSummary,
-    Phase4ImmediateNextIssuePickup,
-    AutospecRunContinuation,
-    AutospecRunCodexBoundedHandoff,
-    Phase4AdaptiveRetry,
-    Phase4FullTestSuite,
-    DataScopeReviewLens,
-    Phase4CostEpicParity,
-    DocsDriftGateRegenConditionalParity,
-    SkillCliCommands,
-    StopMode,
-    KeywordRouting,
-    GapRemediation,
-    ReviewRemediation,
-    EnforcementDefaults,
-    SelfUpdateTrio,
-    SelfUpdateDuo,
-    CodexSkillsInstall,
-    SharedScriptInstall,
-    RootHelperWrapperPolicy,
-    ReferencePointerIntegrity,
-    StartupPreflight,
-    RustOutputMacros,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

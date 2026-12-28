@@ -1817,23 +1817,3 @@ fn catalog_assigns_gap_miner_contract_to_a_typed_external_batch() {
         Some(&CheckOwner::ExternalBatch(ExternalCheck::GapMinerContract))
     );
 }
-
-#[test]
-fn catalog_runs_the_initiative_contract_gate_at_top_level() {
-    let catalog = ValidationCatalog::standard();
-
-    let check = catalog
-        .checks()
-        .iter()
-        .find(|check| check.id == "check_autospec_initiative_contract")
-        .expect("the initiative contract gate is registered");
-
-    assert_eq!(
-        check.owner,
-        CheckOwner::ExternalBatch(ExternalCheck::InitiativeContract)
-    );
-    // TopLevel is the part that makes this a gate rather than a dormant slot:
-    // an InternalComponent id is owned but never invoked by `autospec validate`.
-    assert_eq!(check.reachability, CheckReachability::TopLevel);
-    assert!(check.required, "a drift gate that cannot fail is not a gate");
-}

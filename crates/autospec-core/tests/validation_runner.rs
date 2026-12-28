@@ -191,8 +191,6 @@ fn direct_plan_keeps_reachable_occurrences_and_excludes_fast_only_suites() {
     // The orphan ratchet itself is filesystem-only, so it stays in --fast; the
     // suites it caught are BatsSuite owners and drop out.
     assert!(fast.ids().contains(&"check_bats_suite_registration"));
-    // The initiative contract gate is a handful of greps over tracked files, so
-    // it belongs in --fast alongside the other filesystem-only ratchets.
     assert_eq!(fast.ids().len(), 138);
     assert!(!fast.ids().contains(&"check_install_tests"));
     assert!(fast.ids().iter().all(|id| {
