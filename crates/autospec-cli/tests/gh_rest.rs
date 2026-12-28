@@ -366,3 +366,66 @@ fn the_launcher_answers_as_gh_and_never_replaces_another_program() {
     let output = command.env("PATH", path).output().unwrap();
     assert!(out(&output).contains("account octo"));
 }
+
+#[test]
+fn draft_state_and_branch_updates_use_their_routes() {
+    let world = with_pull()
+        .on("POST repos/acme/app/pulls/7/ccr/ready_for_review", "{}")
+        .on("POST repos/acme/app/pulls/7/ccr/convert_to_draft", "{}")
+        .on("PUT repos/acme/app/pulls/7/update-branch", "{}");
+    out(&world.gh(&["pr", "ready", "7"]));
+    out(&world.gh(&["pr", "ready", "7", "--undo"]));
+    out(&world.gh(&["pr", "update-branch", "7"]));
+    let log = world.log();
+    let calls = log.lines().map(|line| line.trim_end_matches(" {}"));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [
+            "POST repos/acme/app/pulls/7/ccr/ready_for_review",
+            "POST repos/acme/app/pulls/7/ccr/convert_to_draft",
+            "PUT repos/acme/app/pulls/7/update-branch",
+        ]
+    );
+}
+
+#[test]
+fn closing_deletes_only_a_branch_of_the_same_repository() {
+    let close = ["pr", "close", "7", "--delete-branch"];
+    let world = World::new()
+        .on("PATCH repos/acme/app/pulls/7", PULL)
+        .on("DELETE repos/acme/app/git/refs/heads/feat/x", "");
+    out(&world.gh(&close));
+    assert!(world
+        .log()
+        .contains("DELETE repos/acme/app/git/refs/heads/feat/x"));
+
+    let fork = PULL.replacen(
+        "\"full_name\":\"acme/app\"",
+        "\"full_name\":\"other/app\"",
+        1,
+    );
+    let world = World::new().on("PATCH repos/acme/app/pulls/7", &fork);
+    out(&world.gh(&close));
+    assert!(!world.log().contains("DELETE"), "{}", world.log());
+}
+
+#[test]
+fn an_existing_label_changes_only_with_force() {
+    // The stand-in answers 404 unless told otherwise, so make this one say 422.
+    let world = World::new()
+        .on("GET repos/acme/app/labels/ready", "{}")
+        .on("PATCH repos/acme/app/labels/ready", "{}");
+    let script = FAKE_GH.replace("Not Found (HTTP 404)", "Validation Failed (HTTP 422)");
+    autospec_core::test_support::write_executable(&world.root.join("bin/gh"), &script);
+    let create = ["label", "create", "ready", "--color", "#00ff00"];
+    refused(&world.gh(&create), "already exists");
+    assert!(!world.log().contains("PATCH"), "{}", world.log());
+    out(&world.gh(&[&create[..], &["--force"]].concat()));
+    assert!(
+        world
+            .log()
+            .contains(r#"PATCH repos/acme/app/labels/ready {"color":"00ff00"}"#),
+        "{}",
+        world.log()
+    );
+}
