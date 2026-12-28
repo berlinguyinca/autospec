@@ -41,8 +41,8 @@ fn catalog_records_legacy_execution_reachability_without_expanding_it() {
     // +2: the loud-failure verification gates (#3535); +1: pipeline-verdict
     // ratchet (#3716); +1: restore-visibility ratchet (#3878); +1: the
     // generated-artifact consumer-drift ratchet (#3893).
-    assert_eq!(calls.len(), 164); // +1: shell-lint gate (#3856)
-    assert_eq!(calls.iter().copied().collect::<BTreeSet<_>>().len(), 159); // a call no gate repeats
+    assert_eq!(calls.len(), 167); // +1: shell-lint gate (#3856); +1: initiative contract gate
+    assert_eq!(calls.iter().copied().collect::<BTreeSet<_>>().len(), 162); // a call no gate repeats
     assert_eq!(
         catalog
             .checks()
@@ -71,14 +71,14 @@ fn catalog_records_legacy_execution_reachability_without_expanding_it() {
 
 #[test]
 fn frozen_catalog_contains_every_named_shell_gate() {
-    assert_eq!(frozen_catalog_ids().len(), 176); // +1: #3483; +2: #3485; +1: #3497; +2: #3535; +1: #3716; +1: #3893; +1: #3210; +1: #3856; +1: skill-CLI reference gate (#3813)
+    assert_eq!(frozen_catalog_ids().len(), 179); // +1: #3483; +2: #3485; +1: #3497; +2: #3535; +1: #3716; +1: #3893; +1: #3210; +1: #3856; +1: skill-CLI reference gate (#3813); +1: initiative contract gate
 }
 
 #[test]
 fn frozen_catalog_keeps_the_flag_sentinel_docs_gate_in_declaration_order() {
     let ids = frozen_catalog_ids();
 
-    assert_eq!(ids.len(), 176);
+    assert_eq!(ids.len(), 179);
     assert_eq!(ids[5], "check_flag_sentinel_docs");
 }
 

@@ -123,6 +123,8 @@ fn is_fast_only(check: &ValidationCheck) -> bool {
                 | ExternalCheck::BatsDirectory(_)
                 | ExternalCheck::InstallTests
                 | ExternalCheck::ShellLint
+                | ExternalCheck::AarContract
+                | ExternalCheck::AgenticRagContract
         )
     )
 }

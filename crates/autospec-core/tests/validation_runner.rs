@@ -182,8 +182,8 @@ fn direct_plan_keeps_reachable_occurrences_and_excludes_fast_only_suites() {
     )
     .expect("fast validation plan builds");
 
-    assert_eq!(full.ids().len(), 164); // +9: orphaned-suite ratchet (#3360); +1: code intelligence; +2: #3485 orphan owners; +1: deferral-ref lint (#3497); +2: loud-failure gates (#3535); +1: pipeline-verdict ratchet (#3716); +1: restore-visibility ratchet (#3878); +1: generated-artifact ratchet (#3893); +1: cross-language boundaries (#3210); +1: shell-lint gate (#3856)
-    assert_eq!(full.unique_ids().len(), 159); // reached directly, duplicated by nothing
+    assert_eq!(full.ids().len(), 167); // +9: orphaned-suite ratchet (#3360); +1: code intelligence; +2: #3485 orphan owners; +1: deferral-ref lint (#3497); +2: loud-failure gates (#3535); +1: pipeline-verdict ratchet (#3716); +1: restore-visibility ratchet (#3878); +1: generated-artifact ratchet (#3893); +1: cross-language boundaries (#3210); +1: shell-lint gate (#3856); +1: initiative contract gate
+    assert_eq!(full.unique_ids().len(), 162); // reached directly, duplicated by nothing
     assert!(!full.ids().contains(&"check_architecture_fitness_engine"));
     assert!(full.ids().contains(&"check_python_suites"));
     assert!(full.ids().contains(&"check_install_tests"));
@@ -191,7 +191,7 @@ fn direct_plan_keeps_reachable_occurrences_and_excludes_fast_only_suites() {
     // The orphan ratchet itself is filesystem-only, so it stays in --fast; the
     // suites it caught are BatsSuite owners and drop out.
     assert!(fast.ids().contains(&"check_bats_suite_registration"));
-    assert_eq!(fast.ids().len(), 137);
+    assert_eq!(fast.ids().len(), 138);
     assert!(!fast.ids().contains(&"check_install_tests"));
     assert!(fast.ids().iter().all(|id| {
         !matches!(

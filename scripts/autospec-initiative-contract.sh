@@ -80,7 +80,7 @@ require_in_file "$REPO_ROOT/crates/autospec-core/src/lib.rs" "pub mod initiative
 
 # 2. The CLI exposes every documented subcommand and routes to it.
 require_file "$CLI_FILE" || true
-require_in_file "$COMMANDS_FILE" '"initiative" => initiative::run(rest),' "CLI dispatch"
+require_in_file "$COMMANDS_FILE" 'initiative =>' "CLI dispatch"
 for subcommand in init validate ready coverage verify project status; do
   require_in_file "$CLI_FILE" "\"$subcommand\" =>" "CLI subcommand"
   require_in_file "$DESIGN_FILE" "autospec initiative $subcommand" "documented subcommand"

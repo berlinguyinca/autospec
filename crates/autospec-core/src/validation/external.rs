@@ -10,6 +10,7 @@ use super::command::{
 use super::results::{output_digest, CheckResult};
 
 mod bats_registration_baseline;
+mod direct_scripts;
 
 use bats_registration_baseline::BATS_REGISTRATION_BASELINE;
 
@@ -107,6 +108,9 @@ pub enum ExternalCheck {
     Phase4TestSuites,
     ValidationMatrixSmoke,
     ShellLint,
+    InitiativeContract,
+    AarContract,
+    AgenticRagContract,
 }
 
 impl ExternalCheck {
@@ -317,21 +321,13 @@ impl ExternalCheck {
             Self::TokenBaselineFresh => run_token_baseline_fresh(id, required, root),
             Self::ArchitectureFitnessEngine => run_architecture_fitness_engine(id, required, root),
             Self::Phase4TestSuites => run_phase4_test_suites(id, required, root),
-            Self::ValidationMatrixSmoke => run_validation_matrix_smoke(id, required, root),
+            Self::ValidationMatrixSmoke => direct_scripts::matrix_smoke(id, required, root),
             Self::ShellLint => run_shell_lint(id, required, root),
+            Self::InitiativeContract => direct_scripts::initiative_contract(id, required, root),
+            Self::AarContract => direct_scripts::aar_contract(id, required, root),
+            Self::AgenticRagContract => direct_scripts::agentic_rag_contract(id, required, root),
         }
     }
-}
-fn run_validation_matrix_smoke(id: &str, required: bool, root: &Path) -> CheckResult {
-    run_commands(
-        id,
-        required,
-        root,
-        [
-            ToolCommand::new("bash", ["tests/smoke/validation-matrix.sh"])
-                .expect("validation-matrix smoke is a direct script invocation"),
-        ],
-    )
 }
 fn run_bash_syntax(id: &str, required: bool, root: &Path) -> CheckResult {
     let mut targets = Vec::new();

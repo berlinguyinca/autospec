@@ -308,11 +308,33 @@ Each of those consumes this model rather than duplicating it.
   `crates/autospec-cli/tests/initiative_commands.rs`.
 - `scripts/autospec-initiative-contract.sh` — checks that the module surface,
   the CLI subcommands, the schema, and this design document stay in step. It
-  exits non-zero on drift and is ready to run as a CI gate; adding the step to
-  `.github/workflows/rust.yml` needs a token with `workflow` scope, so it is
-  currently run on demand:
+  exits non-zero on drift.
 
-  ```yaml
-  - name: Initiative contract
-    run: bash scripts/autospec-initiative-contract.sh
-  ```
+  It runs as the `check_autospec_initiative_contract` gate in the validation
+  catalog, so `cargo run -p autospec-cli -- validate` executes it, `--fast`
+  included: the script only greps tracked files, so it carries no suite cost.
+
+  The catalog is the right home precisely because CI runs it. The repository's
+  gate is Woodpecker (`.woodpecker.yml`, `ci.metabolomics.us`), which replaced
+  both the seven TeamCity configurations and the GitHub Actions workflows that
+  `bcf8fd4f` removed; its `rust-validate` step is `cargo run -p autospec-cli --
+  validate`. A catalog check therefore reaches CI without a workflow file, and
+  reaches `autospec validate` on a developer's machine by the same route.
+  Checking `.github/workflows/` alone is how you conclude this repository has no
+  CI; Woodpecker reports as a commit status, not a check run.
+
+  Registering a catalog check touches **six** places, all of which must move
+  together: `STANDARD_CHECK_IDS` and `LEGACY_TOP_LEVEL_CALL_IDS` in
+  `validation/catalog/catalog_ids.rs`, the owner arm in `validation/catalog.rs`,
+  the `ExternalCheck` variant and its runner in `validation/external.rs`, the
+  frozen id list in `tests/fixtures/validation-cutover/catalog-v1.json`, and the
+  count literals in `validation_catalog.rs`, `validation_runner.rs` **and**
+  `crates/autospec-cli/tests/validation_parity.rs`.
+
+  Two of those are easy to miss and each has its own guard.
+  `LEGACY_TOP_LEVEL_CALL_IDS` decides whether the check is ever invoked: an id
+  absent from it is owned but never runs, so it registers as a gate while
+  silently doing nothing. And `validation_parity.rs` is the third copy of the
+  count literals; `scripts/check-catalog-count-parity.sh`, the CI
+  `rust-catalog-parity` step, exists because a missed copy breaks main and then
+  falsely holds every later check-adding patch. Run that script before pushing.

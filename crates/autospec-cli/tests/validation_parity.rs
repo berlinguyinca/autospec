@@ -51,13 +51,15 @@ fn direct_plans_match_the_frozen_catalog_in_full_fast_scoped_and_parallel_modes(
     // restore-visibility ratchet (#3878) moved the true count to 161/156 and
     // this file caught up there; the generated-artifact consumer-drift
     // ratchet (#3893) is full-plan only: 162/157.
-    assert_eq!(full.ids().len(), 164); // +1: shell-lint gate (#3856)
-    assert_eq!(full.unique_ids().len(), 159);
+    assert_eq!(full.ids().len(), 167); // +1: shell-lint gate (#3856); +1: initiative contract gate
+    assert_eq!(full.unique_ids().len(), 162);
 
     let fast_options =
         ValidationOptions::parse(["--fast", "--jobs=4"]).expect("fast options parse");
     let fast = ValidationPlan::build(&catalog, &fast_options).expect("fast direct plan builds");
-    assert_eq!(fast.ids().len(), 137);
+    // The initiative contract gate is filesystem-only, so unlike the BatsSuite
+    // owners above it is in --fast too: 138, not held at 137.
+    assert_eq!(fast.ids().len(), 138);
     assert_eq!(fast.parallelism(), 4);
     assert_eq!(fast_options.jobs, Jobs::Fixed(4));
     assert!(!fast.ids().contains(&"check_python_suites"));
