@@ -184,6 +184,7 @@ commands! {
     showcase => "Render a local demo showcase", diagnostic;
     benchmark => "Run local benchmark checks", diagnostic;
     growth_report as "growth-report" => "Render local-only launch readiness metrics", diagnostic;
+    gh_rest as "gh-rest" => "Answer the gh commands autospec uses over the REST API (Claude cloud sessions)", direct;
     graph => "Analyze a proposed issue DAG: metrics, execution waves, planner summary", direct;
     handoff => "Produce the autospec.implementation-handoff.v1 handoff (side-effect-free)", direct;
     review_quorum as "review-quorum" => "Evaluate a head-bound post-PR review quorum (stale-head invalidation)", status_code;

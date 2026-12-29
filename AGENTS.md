@@ -559,6 +559,9 @@ already-registered `tests/unit/test_lint_implementation.bats` (catalog owner
   + linearity) blocking instead of advisory.
 - `AUTOSPEC_STACK_DEFAULT_BRANCH` — default-branch name for `stack-guard.sh`
   (else `gh repo view`).
+- `AUTOSPEC_GH_MERGE=1` — let `autospec gh-rest` merge in a Claude cloud session. Unset, every
+  merge there is refused. Only the operator sets it. See
+  [`docs/runbooks/claude-cloud-sessions.md`](docs/runbooks/claude-cloud-sessions.md).
 - `AUTOSPEC_CAPABILITIES_FILE` — path to the capability probe config for the
   `queue ready` frontier (default `.autospec/capabilities.json` in the current
   directory). See ## Capability prerequisites and zero-output review routing
